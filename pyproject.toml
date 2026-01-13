@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "web-ai-agent"
+version = "0.1.0"
+description = "Autonomous browser control agent using Playwright and compact observations."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "playwright>=1.40.0",
+    "pydantic>=1.10.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

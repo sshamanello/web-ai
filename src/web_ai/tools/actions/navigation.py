@@ -10,8 +10,8 @@ from ..schemas import Done, Goto
 
 @registry.register("Goto", Goto)
 def execute_goto(action: Goto, context: ToolContext) -> ToolResult:
-    context.session.goto(action.url)
-    context.session.wait_for_idle()
+    context.session.goto(action.url, timeout=30000)
+    context.session.wait_for_idle(timeout_ms=15000)
     return ToolResult(True, f"Navigated to {action.url}", {"url": action.url})
 
 

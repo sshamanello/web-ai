@@ -12,7 +12,7 @@ from ..config.settings import MAX_AGENT_STEPS, ObservationLimits
 from ..llm.client import LLMClient
 from ..tools.registry import ToolContext, registry
 from ..tools.schemas import Done
-from ..utils.logging import log_action, log_info, log_step
+from ..utils.logging import log_action, log_decision, log_info, log_step
 
 
 class WebAIAgent:
@@ -35,6 +35,9 @@ class WebAIAgent:
         state = AgentState(task=task)
         current_goal = task
         observation = observe(self.session.page, take_screenshot=True)
+        log_info(
+            f"Captured observation {observation.url} with {len(observation.elements)} elements"
+        )
         diff = state.compute_diff(observation)
         state.update_observation(observation, diff)
         last_action_desc: Optional[str] = None
@@ -51,6 +54,8 @@ class WebAIAgent:
                 current_goal = decision.next_goal
             for memory_line in decision.memory_updates:
                 state.add_memory_line(memory_line)
+            log_decision(current_goal, [type(action).__name__ for action in decision.actions], decision.memory_updates)
+            done_action_executed = False
             for action in decision.actions:
                 action_desc = type(action).__name__
                 tool_result = registry.execute(
@@ -60,11 +65,15 @@ class WebAIAgent:
                 log_action(action_desc, tool_result.message)
                 last_action_desc = action_desc
                 if action_desc == Done.__name__:
-                    log_info("Done action executed; terminating agent run")
-                    return
+                    log_info("Done action executed; concluding current run")
+                    done_action_executed = True
+                    break
                 if not tool_result.success:
                     break
             post_observation = observe(self.session.page)
+            log_info(
+                f"Post-action observation {post_observation.url} with {len(post_observation.elements)} elems"
+            )
             post_diff = state.compute_diff(post_observation)
             feedback = self.critic.review(state, post_observation, post_diff, context_text)
             state.update_observation(post_observation, post_diff)
@@ -85,6 +94,9 @@ class WebAIAgent:
                 if clarification:
                     state.add_memory_line(f"User clarified: {clarification}")
                     current_goal = clarification
+            if done_action_executed:
+                log_info("Ending this agent run after Done action.")
+                return
         log_info("Reached maximum steps without finishing the task")
 
     def _ask_user_for_clarification(self) -> Optional[str]:

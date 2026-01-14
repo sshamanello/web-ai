@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Goto(BaseModel):
@@ -12,12 +12,26 @@ class Goto(BaseModel):
 
 
 class Click(BaseModel):
-    index: int = Field(..., description="Observation element index to click")
+    index: Optional[int] = Field(None, description="Observation element index to click")
+    selector: Optional[str] = Field(None, description="Fallback selector if index is unavailable")
+
+    @model_validator(mode="after")
+    def require_index_or_selector(cls, values):
+        if values.index is None and not values.selector:
+            raise ValueError("Click action needs either index or selector")
+        return values
 
 
 class Type(BaseModel):
-    index: int = Field(..., description="Observation element index to type into")
+    index: Optional[int] = Field(None, description="Observation element index to type into")
+    selector: Optional[str] = Field(None, description="Fallback selector when index is unavailable")
     text: str = Field(..., description="Text to insert")
+
+    @model_validator(mode="after")
+    def require_index_or_selector(cls, values):
+        if values.index is None and not values.selector:
+            raise ValueError("Type action needs either index or selector")
+        return values
 
 
 class Press(BaseModel):
@@ -42,4 +56,3 @@ class GetPageInfo(BaseModel):
 
 class Done(BaseModel):
     result: str = Field(..., description="Final summary of the task")
-

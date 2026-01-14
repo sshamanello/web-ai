@@ -28,8 +28,17 @@ class Observation:
 def observe(page: Page, take_screenshot: bool = False) -> Observation:
     """Capture the current page metadata and interactive elements."""
     url = page.url
-    title = page.title() or ""
-    elements = build_element_index(page)
+    try:
+        title = page.title() or ""
+    except Exception:
+        try:
+            title = page.evaluate("() => document.title") or ""
+        except Exception:
+            title = ""
+    try:
+        elements = build_element_index(page)
+    except Exception:
+        elements = []
     screenshot_path: Optional[Path] = None
     if take_screenshot:
         SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)

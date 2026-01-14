@@ -2,17 +2,61 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+import time
+from typing import Any, Dict, Optional
+
+from playwright.sync_api import TimeoutError
 
 from ..registry import ToolContext, ToolResult, registry
 from ..schemas import Done, Goto
+from ...utils.logging import log_info, log_warn
 
 
 @registry.register("Goto", Goto)
 def execute_goto(action: Goto, context: ToolContext) -> ToolResult:
-    context.session.goto(action.url, timeout=30000)
-    context.session.wait_for_idle(timeout_ms=15000)
-    return ToolResult(True, f"Navigated to {action.url}", {"url": action.url})
+    page = context.session.page
+    target = action.url
+    nav_timeout_ms = 90000
+    idle_timeout_ms = 30000
+    started = time.monotonic()
+    try:
+        log_info(f"Goto: navigating to {target} (timeout={nav_timeout_ms}ms, wait_until=domcontentloaded)")
+        context.session.goto(target, timeout=nav_timeout_ms, wait_until="domcontentloaded")
+        context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        current_url = page.url if page else target
+        return ToolResult(
+            True,
+            f"Navigated to {current_url} ({elapsed_ms}ms)",
+            {"url": current_url, "elapsed_ms": elapsed_ms},
+        )
+    except TimeoutError:
+        current_url: Optional[str] = page.url if page else None
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if current_url and current_url != "about:blank":
+            # Many sites keep long-lived connections; treat timeouts as non-fatal if navigation progressed.
+            log_warn(
+                f"Goto: timed out waiting for DOMContentLoaded, but URL is now {current_url}; continuing"
+            )
+            context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
+            return ToolResult(
+                True,
+                f"Navigated to {current_url} (timeout waiting for DOMContentLoaded; continuing) ({elapsed_ms}ms)",
+                {"url": current_url, "elapsed_ms": elapsed_ms, "warning": "domcontentloaded_timeout"},
+            )
+        try:
+            log_warn(f"Goto: retrying navigation to {target} (timeout={nav_timeout_ms}ms, wait_until=commit)")
+            context.session.goto(target, timeout=nav_timeout_ms, wait_until="commit")
+            context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            current_url = page.url if page else target
+            return ToolResult(
+                True,
+                f"Navigated to {current_url} after retry ({elapsed_ms}ms)",
+                {"url": current_url, "elapsed_ms": elapsed_ms, "retry": True},
+            )
+        except TimeoutError as exc:
+            return ToolResult(False, f"Goto timed out: {exc}", {"url": action.url}, error=str(exc))
 
 
 @registry.register("Done", Done)

@@ -25,6 +25,10 @@ class AgentContextBuilder:
         sections: List[str] = []
         sections.append(f"TASK: {state.task}")
         sections.append(f"CURRENT GOAL: {current_goal}")
+        sections.append(f"URL: {observation.url}")
+        if observation.title:
+            sections.append(f"TITLE: {observation.title}")
+        sections.append(f"ELEMENTS: {len(observation.elements)}")
         if state.action_history:
             history_lines = [
                 f"- {desc}: {result}" for desc, result in state.action_history

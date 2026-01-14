@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Web AI Agent Control</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:400,500,600&display=swap" />
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: linear-gradient(135deg, #0f172a, #020617);
+      color: #f8fafc;
+      font-family: "Inter", system-ui, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 24px;
+    }
+    .panel {
+      width: 100%;
+      max-width: 900px;
+      background: rgba(15, 23, 42, 0.86);
+      border-radius: 20px;
+      padding: 32px;
+      box-shadow: 0 25px 60px rgba(2, 6, 23, 0.55);
+      backdrop-filter: blur(18px);
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: 28px;
+    }
+    p {
+      margin-top: 0;
+      color: #94a3b8;
+    }
+    form {
+      margin-bottom: 20px;
+    }
+    label {
+      display: block;
+      margin-bottom: 10px;
+      color: #cbd5f5;
+      font-size: 14px;
+    }
+    input[type="text"],
+    input[type="password"],
+    textarea {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid #1e293b;
+      padding: 10px 14px;
+      background: #0b1220;
+      color: #f8fafc;
+      font-size: 14px;
+    }
+    textarea {
+      min-height: 88px;
+      resize: vertical;
+    }
+    small {
+      display: block;
+      margin-top: 6px;
+      color: rgba(148, 163, 184, 0.85);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    button {
+      border: none;
+      border-radius: 999px;
+      padding: 10px 20px;
+      background: #22c55e;
+      color: white;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    button:active {
+      transform: translateY(2px);
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .checkbox {
+      width: 18px;
+      height: 18px;
+    }
+    .status {
+      font-size: 13px;
+      color: #94a3b8;
+    }
+    .result {
+      margin-top: 16px;
+      border-radius: 14px;
+      border: 1px solid rgba(156, 163, 175, 0.3);
+      padding: 16px;
+      background: #0b1220;
+    }
+    .result h2 {
+      margin: 0;
+      font-size: 16px;
+    }
+    .result pre {
+      background: #020617;
+      border-radius: 12px;
+      padding: 12px;
+      margin-top: 8px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Web AI Agent</h1>
+    <p>Настройте OpenAI API Key и параметры браузера, затем отправляйте задачи. Агент не использует предзаданные селекторы — работает через наблюдения.</p>
+
+    <form id="config-form">
+      <div class="grid">
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="use_cache" />
+            <span>Использовать кешированный профиль</span>
+          </div>
+          <small>Сохраняет cookies/localStorage в `artifacts/profiles` (удобно для Gmail и прочего логина).</small>
+        </label>
+        <label>
+          Имя профиля
+          <input type="text" name="profile_name" placeholder="default" />
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="headless" />
+            <span>Запускать браузер headless</span>
+          </div>
+        </label>
+        <label>
+          Proxy (опционально)
+          <input type="text" name="proxy" placeholder="http://proxy:8080" />
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="keep_alive" />
+            <span>Не закрывать браузер при выходе</span>
+          </div>
+        </label>
+        <label>
+          OpenAI API Key
+          <input type="password" name="openai_key" placeholder="sk-..." />
+          <small>Ключ не отображается при загрузке; при необходимости введите заново и сохраните.</small>
+        </label>
+      </div>
+      <button id="save-config" type="submit">Сохранить настройки</button>
+      <div class="status" id="config-status"></div>
+    </form>
+
+    <form id="task-form">
+      <label>Задача (промпт)</label>
+      <textarea name="prompt" placeholder="Например: Открой Википедию, найди статью про Levi's, и покажи первый абзац."></textarea>
+      <div class="row">
+        <button type="submit">Отправить задачу</button>
+        <button type="button" id="cancel-task" style="background:#ef4444">Остановить</button>
+      </div>
+      <div class="status" id="task-status"></div>
+    </form>
+
+    <div class="result" id="result-panel">
+      <h2>Результат</h2>
+      <div class="status" id="result-info">Ожидаю выполнение задачи.</div>
+      <img id="result-screenshot" alt="Screenshot" style="max-width:100%; display:none; margin-top:12px; border-radius:12px; border:1px solid rgba(148,163,184,0.35);" />
+      <pre id="result-content"></pre>
+    </div>
+
+    <div class="result" id="logs-panel">
+      <h2>Логи</h2>
+      <div class="status">Обновляются автоматически; последние 500 строк.</div>
+      <pre id="logs-content" style="max-height:280px; overflow:auto;"></pre>
+    </div>
+  </div>
+
+  <script>
+    const CONFIG_URL = "/config";
+    const TASK_URL = "/task";
+    const RESULT_URL = "/result";
+    const LOGS_URL = "/logs";
+
+    const configForm = document.getElementById("config-form");
+    const taskForm = document.getElementById("task-form");
+    const configStatus = document.getElementById("config-status");
+    const taskStatus = document.getElementById("task-status");
+    const resultContent = document.getElementById("result-content");
+    const resultInfo = document.getElementById("result-info");
+    const resultScreenshot = document.getElementById("result-screenshot");
+    const cancelButton = document.getElementById("cancel-task");
+    const logsContent = document.getElementById("logs-content");
+
+    let logCursor = 0;
+
+    async function loadConfig() {
+      const response = await fetch(CONFIG_URL);
+      const data = await response.json();
+      configForm.elements.use_cache.checked = data.use_cache || false;
+      configForm.elements.profile_name.value = data.profile_name || "default";
+      configForm.elements.headless.checked = data.headless || false;
+      configForm.elements.proxy.value = data.proxy || "";
+      configForm.elements.keep_alive.checked = data.keep_alive || false;
+      configForm.elements.openai_key.value = "";
+      configStatus.textContent = "Настройки загружены. При изменении нажмите «Сохранить настройки».";
+    }
+
+    configForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const payload = {
+        use_cache: configForm.elements.use_cache.checked,
+        profile_name: configForm.elements.profile_name.value || "default",
+        headless: configForm.elements.headless.checked,
+        proxy: configForm.elements.proxy.value,
+        keep_alive: configForm.elements.keep_alive.checked,
+        openai_key: configForm.elements.openai_key.value,
+      };
+      await fetch(CONFIG_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      configStatus.textContent = "Сохранено. Изменения применятся автоматически (если потребуется — с перезапуском сессии).";
+      configForm.elements.openai_key.value = "";
+    });
+
+    taskForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const prompt = taskForm.elements.prompt.value.trim();
+      if (!prompt) {
+        taskStatus.textContent = "Введите задачу.";
+        return;
+      }
+      await fetch(TASK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      taskStatus.textContent = "Задача поставлена в очередь.";
+      taskForm.reset();
+    });
+
+    cancelButton.addEventListener("click", async () => {
+      await fetch("/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      taskStatus.textContent = "Запрошена остановка текущей задачи.";
+    });
+
+    async function refreshResult() {
+      const response = await fetch(RESULT_URL);
+      const payload = await response.json();
+      if (!payload) return;
+
+      if (payload.busy) {
+        resultInfo.textContent = payload.current_task
+          ? `Выполняется: ${payload.current_task} (в очереди: ${payload.queue_len})`
+          : `Выполняется (в очереди: ${payload.queue_len})`;
+      } else if (payload.queue_len) {
+        resultInfo.textContent = `Ожидание очереди (в очереди: ${payload.queue_len})`;
+      }
+
+      if (payload.result) {
+        resultContent.textContent = payload.result;
+        resultInfo.textContent = payload.task ? `Последний результат задачи: ${payload.task}` : "Последний результат.";
+      }
+
+      if (payload.history && payload.history.length) {
+        resultInfo.textContent += ` | URLs: ${payload.history.join(" -> ")}`;
+      }
+
+      if (payload.screenshot_url) {
+        resultScreenshot.src = payload.screenshot_url + "?t=" + Date.now();
+        resultScreenshot.style.display = "block";
+      }
+    }
+
+    async function refreshLogs() {
+      const response = await fetch(LOGS_URL + "?since=" + logCursor);
+      const payload = await response.json();
+      const lines = payload.lines || [];
+      if (lines.length) {
+        const atBottom = logsContent.scrollTop + logsContent.clientHeight >= logsContent.scrollHeight - 8;
+        logsContent.textContent += (logsContent.textContent ? "\n" : "") + lines.join("\n");
+        if (atBottom) logsContent.scrollTop = logsContent.scrollHeight;
+      }
+      logCursor = payload.next || logCursor;
+    }
+
+    setInterval(refreshResult, 1500);
+    setInterval(refreshLogs, 800);
+    loadConfig();
+    refreshLogs();
+  </script>
+</body>
+</html>

@@ -22,6 +22,7 @@ class ToolResult:
     success: bool
     message: str
     data: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
 
 
 @dataclass

@@ -38,7 +38,7 @@ class Press(BaseModel):
 
 
 class Scroll(BaseModel):
-    delta_y: int = Field(..., description="Vertical scroll delta")
+    delta_y: int = Field(600, description="Vertical scroll delta")
 
 
 class WaitForIdle(BaseModel):

@@ -7,6 +7,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from playwright.sync_api import ElementHandle, Page
 
+from ..utils.logging import log_warn
+
 
 @dataclass
 class Bbox:
@@ -139,12 +141,18 @@ def build_element_index(
     use_cdp_snapshot: bool = True,
 ) -> List[ObservationElement]:
     """Collect interactive DOM snippets for observation."""
+    min_cdp_elements = 8
     if use_cdp_snapshot:
         try:
             elements = build_element_index_cdp(page, max_elements=max_elements)
-            if elements:
+            if len(elements) >= min_cdp_elements:
                 return elements
+            if elements:
+                log_warn(
+                    "CDP snapshot produced too few elements; falling back to DOM query."
+                )
         except Exception:
+            log_warn("CDP snapshot failed; falling back to DOM query.")
             pass
     selectors = (
         "a, button, summary, input, textarea, select, [role], [contenteditable='true']"

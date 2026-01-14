@@ -29,6 +29,16 @@ class AgentContextBuilder:
         if observation.title:
             sections.append(f"TITLE: {observation.title}")
         sections.append(f"ELEMENTS: {len(observation.elements)}")
+        if observation.snapshot_meta:
+            meta = observation.snapshot_meta
+            sections.append(
+                "CDP SNAPSHOT: "
+                f"nodes={meta.get('cdp_total_nodes')}, "
+                f"clickable={meta.get('cdp_clickable_nodes')}, "
+                f"text_nodes={meta.get('cdp_text_nodes')}"
+            )
+        if state.last_plan:
+            sections.append("PLAN (next 1-2 steps):\n- " + "\n- ".join(state.last_plan))
         if state.action_history:
             history_lines = [
                 f"- {desc}: {result}" for desc, result in state.action_history
@@ -103,4 +113,14 @@ class AgentContextBuilder:
         state_text = f" [{', '.join(state_parts)}]" if state_parts else ""
         scope = f" scope={element.scope_hint}" if element.scope_hint else ""
         name = element.name or element.role or element.tag
-        return f"[{element.index}] {element.role} '{name}'{state_text}{scope}"
+        flags = []
+        if element.visible:
+            flags.append("visible")
+        if element.enabled:
+            flags.append("enabled")
+        if element.clickable:
+            flags.append("clickable")
+        if element.in_viewport:
+            flags.append("in_view")
+        flags_text = f" ({','.join(flags)})" if flags else ""
+        return f"[{element.index}] {element.role} '{name}'{state_text}{flags_text}{scope}"

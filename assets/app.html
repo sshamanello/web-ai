@@ -1,10 +1,13 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <title>Web AI Agent Control</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:400,500,600&display=swap" />
   <style>
+    * {
+      box-sizing: border-box;
+    }
     body {
       margin: 0;
       min-height: 100vh;
@@ -17,8 +20,8 @@
       padding: 24px;
     }
     .panel {
-      width: 100%;
-      max-width: 900px;
+      width: 98vw;
+      max-width: 1400px;
       background: rgba(15, 23, 42, 0.86);
       border-radius: 20px;
       padding: 32px;
@@ -32,6 +35,8 @@
     p {
       margin-top: 0;
       color: #94a3b8;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     form {
       margin-bottom: 20px;
@@ -41,17 +46,25 @@
       margin-bottom: 10px;
       color: #cbd5f5;
       font-size: 14px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     input[type="text"],
     input[type="password"],
-    textarea {
+    textarea,
+    select {
       width: 100%;
+      min-width: 0;
       border-radius: 10px;
       border: 1px solid #1e293b;
       padding: 10px 14px;
       background: #0b1220;
       color: #f8fafc;
       font-size: 14px;
+    }
+    select {
+      appearance: none;
     }
     textarea {
       min-height: 88px;
@@ -61,11 +74,14 @@
       display: block;
       margin-top: 6px;
       color: rgba(148, 163, 184, 0.85);
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
+      gap: 18px;
+      align-items: start;
     }
     button {
       border: none;
@@ -89,6 +105,7 @@
       align-items: center;
       gap: 12px;
       margin-bottom: 12px;
+      flex-wrap: wrap;
     }
     .checkbox {
       width: 18px;
@@ -97,6 +114,8 @@
     .status {
       font-size: 13px;
       color: #94a3b8;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .result {
       margin-top: 16px;
@@ -118,13 +137,15 @@
       font-size: 13px;
       line-height: 1.4;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
   </style>
 </head>
 <body>
   <div class="panel">
     <h1>Web AI Agent</h1>
-    <p>Настройте OpenAI API Key и параметры браузера, затем отправляйте задачи. Агент не использует предзаданные селекторы — работает через наблюдения.</p>
+    <p>Настройте параметры запуска, укажите ключи и отправьте задачу агенту. Данные сохраняются локально в <code>artifacts/ui_config.json</code>.</p>
 
     <form id="config-form">
       <div class="grid">
@@ -133,7 +154,48 @@
             <input type="checkbox" class="checkbox" name="use_cache" />
             <span>Использовать кешированный профиль</span>
           </div>
-          <small>Сохраняет cookies/localStorage в `artifacts/profiles` (удобно для Gmail и прочего логина).</small>
+          <small>Cookies и localStorage сохраняются в <code>artifacts/profiles</code> — удобно для входа один раз.</small>
+        </label>
+        <label>
+          Браузер
+          <select name="browser_channel">
+            <option value="">Chromium (Playwright)</option>
+            <option value="msedge">Microsoft Edge (системный)</option>
+            <option value="chrome">Google Chrome (системный)</option>
+          </select>
+          <small>Для входа в сервисы вроде Gmail лучше использовать системный Edge/Chrome.</small>
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="use_own_browser" />
+            <span>Использовать свой профиль (user data dir)</span>
+          </div>
+        </label>
+        <label>
+          Browser Binary Path
+          <input type="text" name="browser_path" placeholder="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" />
+        </label>
+        <label>
+          Browser User Data Dir
+          <input type="text" name="user_data_dir" placeholder="C:\\Users\\You\\AppData\\Local\\Google\\Chrome\\User Data" />
+        </label>
+        <label>
+          CDP URL (опционально)
+          <input type="text" name="cdp_url" placeholder="http://127.0.0.1:9222" />
+        </label>
+        <label>
+          WSS URL (опционально)
+          <input type="text" name="wss_url" placeholder="ws://127.0.0.1:9222/devtools/browser/..." />
+        </label>
+        <label>
+          Разрешенные домены (опционально)
+          <input type="text" name="allowed_domains" placeholder="example.com, *.example.org" />
+          <small>Ограничивает навигацию. Если задано, остальные домены блокируются.</small>
+        </label>
+        <label>
+          Запрещенные домены (опционально)
+          <input type="text" name="blocked_domains" placeholder="bad.com, *.ads.example" />
+          <small>Строже allowlist — блокирует указанные домены.</small>
         </label>
         <label>
           Имя профиля
@@ -152,13 +214,56 @@
         <label>
           <div class="row">
             <input type="checkbox" class="checkbox" name="keep_alive" />
-            <span>Не закрывать браузер при выходе</span>
+            <span>Не закрывать браузер после задачи</span>
+          </div>
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="auto_accept_dialogs" />
+            <span>Автоматически принимать popup/alert</span>
+          </div>
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="use_cdp_snapshot" />
+            <span>Использовать CDP snapshot для наблюдений</span>
+          </div>
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="step_screenshots" />
+            <span>Делать скриншоты на шагах</span>
+          </div>
+        </label>
+        <label>
+          <div class="row">
+            <input type="checkbox" class="checkbox" name="judge_history" />
+            <span>Запускать историю-judge после завершения</span>
           </div>
         </label>
         <label>
           OpenAI API Key
           <input type="password" name="openai_key" placeholder="sk-..." />
-          <small>Ключ не отображается при загрузке; при необходимости введите заново и сохраните.</small>
+          <small>Ключ сохраняется локально и используется, если нет переменной окружения.</small>
+        </label>
+        <label>
+          LLM Provider
+          <select name="llm_provider">
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+        </label>
+        <label>
+          LLM Model
+          <input type="text" name="llm_model" placeholder="gpt-4o-mini / claude-3-5-sonnet-20241022" />
+        </label>
+        <label>
+          LLM Base URL (опционально)
+          <input type="text" name="llm_base_url" placeholder="https://api.openai.com/v1" />
+        </label>
+        <label>
+          LLM API Key
+          <input type="password" name="llm_api_key" placeholder="sk-..." />
         </label>
       </div>
       <button id="save-config" type="submit">Сохранить настройки</button>
@@ -166,26 +271,43 @@
     </form>
 
     <form id="task-form">
-      <label>Задача (промпт)</label>
-      <textarea name="prompt" placeholder="Например: Открой Википедию, найди статью про Levi's, и покажи первый абзац."></textarea>
+      <label>Задача (введите текст)</label>
+      <textarea name="prompt" placeholder="Например: открой Википедию, найди статью Levi's и выдай первый абзац."></textarea>
       <div class="row">
         <button type="submit">Отправить задачу</button>
         <button type="button" id="cancel-task" style="background:#ef4444">Остановить</button>
+        <button type="button" id="resume-task" style="background:#3b82f6">Продолжить</button>
       </div>
       <div class="status" id="task-status"></div>
     </form>
 
     <div class="result" id="result-panel">
       <h2>Результат</h2>
-      <div class="status" id="result-info">Ожидаю выполнение задачи.</div>
+      <div class="status" id="result-info">Пока нет выполненных задач.</div>
       <img id="result-screenshot" alt="Screenshot" style="max-width:100%; display:none; margin-top:12px; border-radius:12px; border:1px solid rgba(148,163,184,0.35);" />
+      <div class="status" id="result-screenshot-info" style="margin-top:8px;"></div>
       <pre id="result-content"></pre>
     </div>
 
     <div class="result" id="logs-panel">
       <h2>Логи</h2>
-      <div class="status">Обновляются автоматически; последние 500 строк.</div>
-      <pre id="logs-content" style="max-height:280px; overflow:auto;"></pre>
+      <div class="status">Показываются последние 500 строк.</div>
+      <pre id="logs-content" style="max-height:280px; overflow:auto; white-space: pre-wrap;"></pre>
+    </div>
+
+    <div class="result" id="assistant-panel">
+      <h2>Запрос от агента</h2>
+      <div class="status" id="assistant-question">Пока нет запросов от агента.</div>
+      <textarea id="assistant-response" placeholder="Введите ответ и отправьте агенту..."></textarea>
+      <div class="row">
+        <button type="button" id="assistant-submit" style="background:#f59e0b">Отправить ответ</button>
+      </div>
+    </div>
+
+    <div class="result" id="steps-panel">
+      <h2>Шаги агента</h2>
+      <div class="status">Здесь появляются планы и действия по шагам.</div>
+      <div id="steps-content"></div>
     </div>
   </div>
 
@@ -194,6 +316,10 @@
     const TASK_URL = "/task";
     const RESULT_URL = "/result";
     const LOGS_URL = "/logs";
+    const STEPS_URL = "/steps";
+    const ASSIST_URL = "/assistant";
+    const ASSIST_SUBMIT_URL = "/assistant/respond";
+    const RESUME_URL = "/resume";
 
     const configForm = document.getElementById("config-form");
     const taskForm = document.getElementById("task-form");
@@ -202,21 +328,47 @@
     const resultContent = document.getElementById("result-content");
     const resultInfo = document.getElementById("result-info");
     const resultScreenshot = document.getElementById("result-screenshot");
+    const resultScreenshotInfo = document.getElementById("result-screenshot-info");
     const cancelButton = document.getElementById("cancel-task");
     const logsContent = document.getElementById("logs-content");
+    const resumeButton = document.getElementById("resume-task");
+    const assistantQuestion = document.getElementById("assistant-question");
+    const assistantResponse = document.getElementById("assistant-response");
+    const assistantSubmit = document.getElementById("assistant-submit");
+    const stepsContent = document.getElementById("steps-content");
 
     let logCursor = 0;
+    let stepCursor = 0;
 
     async function loadConfig() {
       const response = await fetch(CONFIG_URL);
       const data = await response.json();
       configForm.elements.use_cache.checked = data.use_cache || false;
       configForm.elements.profile_name.value = data.profile_name || "default";
+      configForm.elements.browser_channel.value = data.browser_channel || "msedge";
+      configForm.elements.use_own_browser.checked = data.use_own_browser === true;
+      configForm.elements.browser_path.value = data.browser_path || "";
+      configForm.elements.user_data_dir.value = data.user_data_dir || "";
+      configForm.elements.cdp_url.value = data.cdp_url || "";
+      configForm.elements.wss_url.value = data.wss_url || "";
+      configForm.elements.allowed_domains.value = data.allowed_domains || "";
+      configForm.elements.blocked_domains.value = data.blocked_domains || "";
       configForm.elements.headless.checked = data.headless || false;
       configForm.elements.proxy.value = data.proxy || "";
       configForm.elements.keep_alive.checked = data.keep_alive || false;
+      configForm.elements.auto_accept_dialogs.checked = data.auto_accept_dialogs !== false;
+      configForm.elements.use_cdp_snapshot.checked = data.use_cdp_snapshot !== false;
+      configForm.elements.step_screenshots.checked = data.step_screenshots !== false;
+      configForm.elements.judge_history.checked = data.judge_history === true;
+      configForm.elements.llm_provider.value = data.llm_provider || "openai";
+      const defaultModel = configForm.elements.llm_provider.value === "anthropic"
+        ? "claude-3-5-sonnet-20241022"
+        : "gpt-4o-mini";
+      configForm.elements.llm_model.value = data.llm_model || defaultModel;
+      configForm.elements.llm_base_url.value = data.llm_base_url || "";
+      configForm.elements.llm_api_key.value = "";
       configForm.elements.openai_key.value = "";
-      configStatus.textContent = "Настройки загружены. При изменении нажмите «Сохранить настройки».";
+      configStatus.textContent = "Настройки загружены. При необходимости обновите значения и нажмите «Сохранить настройки».";
     }
 
     configForm.addEventListener("submit", async (event) => {
@@ -224,25 +376,42 @@
       const payload = {
         use_cache: configForm.elements.use_cache.checked,
         profile_name: configForm.elements.profile_name.value || "default",
+        browser_channel: configForm.elements.browser_channel.value || "",
+        use_own_browser: configForm.elements.use_own_browser.checked,
+        browser_path: configForm.elements.browser_path.value || "",
+        user_data_dir: configForm.elements.user_data_dir.value || "",
+        cdp_url: configForm.elements.cdp_url.value || "",
+        wss_url: configForm.elements.wss_url.value || "",
+        allowed_domains: configForm.elements.allowed_domains.value || "",
+        blocked_domains: configForm.elements.blocked_domains.value || "",
         headless: configForm.elements.headless.checked,
         proxy: configForm.elements.proxy.value,
         keep_alive: configForm.elements.keep_alive.checked,
+        auto_accept_dialogs: configForm.elements.auto_accept_dialogs.checked,
+        use_cdp_snapshot: configForm.elements.use_cdp_snapshot.checked,
+        step_screenshots: configForm.elements.step_screenshots.checked,
+        judge_history: configForm.elements.judge_history.checked,
         openai_key: configForm.elements.openai_key.value,
+        llm_provider: configForm.elements.llm_provider.value,
+        llm_model: configForm.elements.llm_model.value,
+        llm_base_url: configForm.elements.llm_base_url.value,
+        llm_api_key: configForm.elements.llm_api_key.value,
       };
       await fetch(CONFIG_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      configStatus.textContent = "Сохранено. Изменения применятся автоматически (если потребуется — с перезапуском сессии).";
+      configStatus.textContent = "Настройки сохранены. Ключи очищены из формы для безопасности.";
       configForm.elements.openai_key.value = "";
+      configForm.elements.llm_api_key.value = "";
     });
 
     taskForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const prompt = taskForm.elements.prompt.value.trim();
       if (!prompt) {
-        taskStatus.textContent = "Введите задачу.";
+        taskStatus.textContent = "Введите текст задачи.";
         return;
       }
       await fetch(TASK_URL, {
@@ -250,13 +419,31 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt }),
       });
-      taskStatus.textContent = "Задача поставлена в очередь.";
+      taskStatus.textContent = "Задача отправлена в очередь.";
       taskForm.reset();
     });
 
     cancelButton.addEventListener("click", async () => {
       await fetch("/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      taskStatus.textContent = "Запрошена остановка текущей задачи.";
+      taskStatus.textContent = "Запрос отмены отправлен.";
+    });
+
+    resumeButton.addEventListener("click", async () => {
+      await fetch(RESUME_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      taskStatus.textContent = "Продолжаем выполнение.";
+    });
+
+    assistantSubmit.addEventListener("click", async () => {
+      const response = assistantResponse.value.trim();
+      if (!response) {
+        return;
+      }
+      await fetch(ASSIST_SUBMIT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ response }),
+      });
+      assistantResponse.value = "";
     });
 
     async function refreshResult() {
@@ -269,21 +456,43 @@
           ? `Выполняется: ${payload.current_task} (в очереди: ${payload.queue_len})`
           : `Выполняется (в очереди: ${payload.queue_len})`;
       } else if (payload.queue_len) {
-        resultInfo.textContent = `Ожидание очереди (в очереди: ${payload.queue_len})`;
+        resultInfo.textContent = `В очереди задач: ${payload.queue_len}`;
+      }
+      if (payload.paused) {
+        resultInfo.textContent = payload.pause_reason
+          ? `Ожидание ввода: ${payload.pause_reason}`
+          : "Ожидание ввода.";
       }
 
       if (payload.result) {
         resultContent.textContent = payload.result;
-        resultInfo.textContent = payload.task ? `Последний результат задачи: ${payload.task}` : "Последний результат.";
+        resultInfo.textContent = payload.task ? `Задача: ${payload.task}` : "Результат.";
       }
-
-      if (payload.history && payload.history.length) {
-        resultInfo.textContent += ` | URLs: ${payload.history.join(" -> ")}`;
+      if (payload.judge_verdict !== undefined && payload.judge_verdict !== null) {
+        const verdictText = payload.judge_verdict ? "успешно" : "не завершено";
+        const reason = payload.judge_reason ? ` (${payload.judge_reason})` : "";
+        resultInfo.textContent += ` | Judge: ${verdictText}${reason}`;
+      }
+      if (payload.judge_failure_reason) {
+        resultInfo.textContent += ` | Причина: ${payload.judge_failure_reason}`;
+      }
+      if (payload.judge_impossible) {
+        resultInfo.textContent += " | Невыполнимо";
+      }
+      if (payload.judge_reached_captcha) {
+        resultInfo.textContent += " | CAPTCHA";
+      }
+      if (payload.permission_notice) {
+        resultInfo.textContent += ` | Permissions: ${payload.permission_notice}`;
       }
 
       if (payload.screenshot_url) {
         resultScreenshot.src = payload.screenshot_url + "?t=" + Date.now();
         resultScreenshot.style.display = "block";
+        resultScreenshotInfo.textContent = "";
+      } else {
+        resultScreenshot.style.display = "none";
+        resultScreenshotInfo.textContent = "Скриншот не создан.";
       }
     }
 
@@ -299,10 +508,64 @@
       logCursor = payload.next || logCursor;
     }
 
+    async function refreshAssistant() {
+      const response = await fetch(ASSIST_URL);
+      const payload = await response.json();
+      if (payload && payload.question) {
+        assistantQuestion.textContent = payload.question;
+      } else {
+        assistantQuestion.textContent = "Пока нет запросов от агента.";
+      }
+    }
+
+    function renderStep(step) {
+      const wrapper = document.createElement("div");
+      wrapper.style.border = "1px solid rgba(148,163,184,0.2)";
+      wrapper.style.borderRadius = "10px";
+      wrapper.style.padding = "10px";
+      wrapper.style.marginTop = "10px";
+      const title = document.createElement("div");
+      title.textContent = `Шаг ${step.step}: ${step.goal}`;
+      title.style.fontWeight = "600";
+      wrapper.appendChild(title);
+      const url = document.createElement("div");
+      url.textContent = step.url;
+      url.className = "status";
+      wrapper.appendChild(url);
+      if (step.actions && step.actions.length) {
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(step.actions, null, 2);
+        wrapper.appendChild(pre);
+      }
+      if (step.screenshot_url) {
+        const img = document.createElement("img");
+        img.src = step.screenshot_url + "?t=" + Date.now();
+        img.style.maxWidth = "100%";
+        img.style.marginTop = "8px";
+        img.style.borderRadius = "10px";
+        wrapper.appendChild(img);
+      }
+      stepsContent.appendChild(wrapper);
+    }
+
+    async function refreshSteps() {
+      const response = await fetch(STEPS_URL + "?since=" + stepCursor);
+      const payload = await response.json();
+      const items = payload.items || [];
+      if (items.length) {
+        items.forEach(renderStep);
+      }
+      stepCursor = payload.next || stepCursor;
+    }
+
     setInterval(refreshResult, 1500);
     setInterval(refreshLogs, 800);
+    setInterval(refreshAssistant, 1000);
+    setInterval(refreshSteps, 1000);
     loadConfig();
     refreshLogs();
+    refreshAssistant();
+    refreshSteps();
   </script>
 </body>
 </html>

@@ -22,10 +22,12 @@ class AgentState:
     step_count: int = 0
     memory_lines: List[str] = field(default_factory=list)
     last_goal: Optional[str] = None
+    last_plan: Optional[List[str]] = None
     last_observation: Optional[Observation] = None
     last_elements_snapshot: dict[str, ObservationElement] = field(default_factory=dict)
     action_history: List[Tuple[str, str]] = field(default_factory=list)
     last_diff: Optional[ObservationDiff] = None
+    about_blank_steps: int = 0
 
     def add_memory_line(self, line: str) -> None:
         self.memory_lines.append(line)

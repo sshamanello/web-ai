@@ -29,8 +29,7 @@ class Type(BaseModel):
 
     @model_validator(mode="after")
     def require_index_or_selector(cls, values):
-        if values.index is None and not values.selector:
-            raise ValueError("Type action needs either index or selector")
+        # Allow missing target; executor will attempt a best-effort resolution.
         return values
 
 
@@ -52,6 +51,10 @@ class ExtractVisibleText(BaseModel):
 
 class GetPageInfo(BaseModel):
     pass
+
+
+class AskUser(BaseModel):
+    question: str = Field(..., description="Question for the user")
 
 
 class Done(BaseModel):

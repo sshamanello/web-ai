@@ -19,12 +19,30 @@ def execute_goto(action: Goto, context: ToolContext) -> ToolResult:
     nav_timeout_ms = 90000
     idle_timeout_ms = 30000
     started = time.monotonic()
+    if not context.session.is_url_allowed(target):
+        return ToolResult(
+            False,
+            f"Navigation blocked by policy: {target}",
+            {"url": target, "reason": "blocked_domain"},
+            error="blocked_domain",
+        )
     try:
         log_info(f"Goto: navigating to {target} (timeout={nav_timeout_ms}ms, wait_until=domcontentloaded)")
         context.session.goto(target, timeout=nav_timeout_ms, wait_until="domcontentloaded")
         context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         current_url = page.url if page else target
+        if not context.session.is_url_allowed(current_url):
+            try:
+                context.session.goto("about:blank", timeout=5000, wait_until="commit")
+            except Exception:
+                pass
+            return ToolResult(
+                False,
+                f"Navigation blocked by policy after redirect: {current_url}",
+                {"url": current_url, "reason": "blocked_domain"},
+                error="blocked_domain",
+            )
         return ToolResult(
             True,
             f"Navigated to {current_url} ({elapsed_ms}ms)",

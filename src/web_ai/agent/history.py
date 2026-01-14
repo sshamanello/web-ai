@@ -21,6 +21,7 @@ class StepEntry:
     actions: List[ActionEntry]
     step_index: int
     error: Optional[str] = None
+    screenshot_path: Optional[str] = None
 
 
 @dataclass
@@ -28,9 +29,31 @@ class AgentHistory:
     steps: List[StepEntry] = field(default_factory=list)
     done: bool = False
     done_result: Optional[str] = None
+    judge_verdict: Optional[bool] = None
+    judge_reason: Optional[str] = None
+    judge_failure_reason: Optional[str] = None
+    judge_impossible: Optional[bool] = None
+    judge_reached_captcha: Optional[bool] = None
 
-    def add_step(self, goal: str, url: str, step_index: int, actions: List[ActionEntry], error: Optional[str] = None) -> None:
-        self.steps.append(StepEntry(goal=goal, url=url, actions=actions, step_index=step_index, error=error))
+    def add_step(
+        self,
+        goal: str,
+        url: str,
+        step_index: int,
+        actions: List[ActionEntry],
+        error: Optional[str] = None,
+        screenshot_path: Optional[str] = None,
+    ) -> None:
+        self.steps.append(
+            StepEntry(
+                goal=goal,
+                url=url,
+                actions=actions,
+                step_index=step_index,
+                error=error,
+                screenshot_path=screenshot_path,
+            )
+        )
 
     def urls(self) -> List[str]:
         return [step.url for step in self.steps]
@@ -57,3 +80,20 @@ class AgentHistory:
     def mark_done(self, result: str) -> None:
         self.done = True
         self.done_result = result
+
+    def set_judge_result(
+        self,
+        verdict: bool,
+        reason: str,
+        failure_reason: Optional[str] = None,
+        impossible: Optional[bool] = None,
+        reached_captcha: Optional[bool] = None,
+    ) -> None:
+        self.judge_verdict = verdict
+        self.judge_reason = reason
+        self.judge_failure_reason = failure_reason
+        self.judge_impossible = impossible
+        self.judge_reached_captcha = reached_captcha
+
+    def screenshots(self) -> List[str]:
+        return [step.screenshot_path for step in self.steps if step.screenshot_path]

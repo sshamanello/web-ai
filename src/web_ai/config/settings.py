@@ -23,6 +23,7 @@ class ObservationLimits:
 
 TRACE_DIR = Path("artifacts/traces")
 SCREENSHOT_DIR = Path("artifacts/screenshots")
+DOWNLOADS_DIR = Path("artifacts/downloads")
 PROFILE_CACHE_DIR = Path("artifacts/profiles")
 MAX_AGENT_STEPS = 10
 MEMORY_LIMIT = 10

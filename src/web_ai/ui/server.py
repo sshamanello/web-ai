@@ -21,9 +21,15 @@ class UIState:
         self.tasks: List[str] = []
         self.result: Dict[str, Any] = {}
         self.logs: List[str] = []
+        self.steps: List[Dict[str, Any]] = []
         self.busy: bool = False
         self.current_task: Optional[str] = None
         self.cancel_requested: bool = False
+        self.paused: bool = False
+        self.pause_reason: Optional[str] = None
+        self.permission_notice: Optional[str] = None
+        self.assistant_request: Optional[str] = None
+        self.assistant_response: Optional[str] = None
         self._max_logs = 500
 
     def _load_config(self) -> Dict[str, Any]:
@@ -62,6 +68,12 @@ class UIState:
             self.current_task = task
             if task is None:
                 self.cancel_requested = False
+                self.paused = False
+                self.pause_reason = None
+                self.permission_notice = None
+                self.assistant_request = None
+                self.assistant_response = None
+                self.steps = []
 
     def request_cancel(self) -> None:
         with self.lock:
@@ -70,6 +82,25 @@ class UIState:
     def should_cancel(self) -> bool:
         with self.lock:
             return self.cancel_requested
+
+    def request_pause(self, reason: str) -> None:
+        with self.lock:
+            self.paused = True
+            self.pause_reason = reason
+            self.lock.notify_all()
+
+    def request_resume(self) -> None:
+        with self.lock:
+            self.paused = False
+            self.pause_reason = None
+            self.lock.notify_all()
+
+    def wait_for_resume(self, timeout: Optional[float] = None) -> bool:
+        with self.lock:
+            if not self.paused:
+                return True
+            self.lock.wait(timeout)
+            return not self.paused
 
     def set_result(self, payload: Dict[str, Any]) -> None:
         with self.lock:
@@ -83,9 +114,17 @@ class UIState:
                     "busy": self.busy,
                     "queue_len": len(self.tasks),
                     "current_task": self.current_task,
+                    "paused": self.paused,
+                    "pause_reason": self.pause_reason,
+                    "permission_notice": self.permission_notice,
+                    "assistant_request": self.assistant_request,
                 }
             )
             return payload
+
+    def set_permission_notice(self, origin: str) -> None:
+        with self.lock:
+            self.permission_notice = origin
 
     def append_log(self, line: str) -> None:
         with self.lock:
@@ -98,6 +137,36 @@ class UIState:
             since = max(0, int(since))
             lines = self.logs[since:]
             return {"lines": lines, "next": len(self.logs)}
+
+    def append_step(self, payload: Dict[str, Any]) -> None:
+        with self.lock:
+            self.steps.append(payload)
+
+    def get_steps(self, since: int = 0) -> Dict[str, Any]:
+        with self.lock:
+            since = max(0, int(since))
+            items = self.steps[since:]
+            return {"items": items, "next": len(self.steps)}
+
+    def set_assistant_request(self, question: str) -> None:
+        with self.lock:
+            self.assistant_request = question
+            self.assistant_response = None
+
+    def set_assistant_response(self, response: str) -> None:
+        with self.lock:
+            self.assistant_response = response
+            self.assistant_request = None
+            self.paused = False
+            self.pause_reason = None
+            self.lock.notify_all()
+
+    def wait_for_assistant_response(self, timeout: Optional[float] = None) -> Optional[str]:
+        with self.lock:
+            if self.assistant_response:
+                return self.assistant_response
+            self.lock.wait(timeout)
+            return self.assistant_response
 
 
 class SettingsHandler(SimpleHTTPRequestHandler):
@@ -115,6 +184,19 @@ class SettingsHandler(SimpleHTTPRequestHandler):
             except Exception:
                 since = 0
             self._send_json(self.state.get_logs(since=since))
+            return
+        if self.path.startswith("/steps"):
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query or "")
+            since_raw = qs.get("since", ["0"])[0]
+            try:
+                since = int(since_raw)
+            except Exception:
+                since = 0
+            self._send_json(self.state.get_steps(since=since))
+            return
+        if self.path.startswith("/assistant"):
+            self._send_json({"question": self.state.assistant_request})
             return
         if self.path.startswith("/config"):
             self._send_json(self.state.config)
@@ -146,6 +228,18 @@ class SettingsHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/cancel"):
             self.state.request_cancel()
             self._send_json({"status": "cancel_requested"})
+            return
+        if self.path.startswith("/resume"):
+            self.state.request_resume()
+            self._send_json({"status": "resumed"})
+            return
+        if self.path.startswith("/assistant/respond"):
+            response = data.get("response")
+            if response:
+                self.state.set_assistant_response(response.strip())
+                self._send_json({"status": "received"})
+                return
+            self._send_json({"error": "no response"}, code=400)
             return
         super().do_POST()
 

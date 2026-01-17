@@ -17,7 +17,7 @@ def capture_snapshot_meta(page: Page) -> Optional[Dict[str, Any]]:
         snapshot = cdp.send(
             "DOMSnapshot.captureSnapshot",
             {
-                "computedStyles": ["display", "visibility", "cursor"],
+                "computedStyles": [],
                 "includeDOMRects": False,
                 "includePaintOrder": False,
             },

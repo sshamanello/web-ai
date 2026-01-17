@@ -137,6 +137,10 @@ class AnthropicClient(LLMClient):
             "- Keep actions per step <= 3.\n"
             "- If URL is about:blank or there are no interactive elements, do NOT use ExtractVisibleText.\n"
             "- In that case, choose a sensible Goto that is relevant to the task.\n"
+            "- Never use example.com or other placeholder domains.\n"
+            "- If typing in a search field, follow with Press Enter or click the search button.\n"
+            "- Do not repeat identical Type actions on the same element if the URL did not change; try a submit action.\n"
+            "- For Scroll, always provide delta_y.\n"
             "- If the task is already completed, output a single Done action with a short result.\n"
             "Goal: follow the task and pick the most efficient action sequence based on the current observation diff."
         )
@@ -259,6 +263,10 @@ class OpenAIClient(LLMClient):
             "- If any action would be destructive or unsafe, propose it explicitly and expect manual confirmation.\n"
             "- If URL is about:blank or there are no interactive elements, do NOT use ExtractVisibleText.\n"
             "- In that case, choose a sensible Goto that is relevant to the task.\n"
+            "- Never use example.com or other placeholder domains.\n"
+            "- If typing in a search field, follow with Press Enter or click the search button.\n"
+            "- Do not repeat identical Type actions on the same element if the URL did not change; try a submit action.\n"
+            "- For Scroll, always provide delta_y.\n"
             "- If the task is already completed, output a single Done action with a short result.\n"
             "Goal: follow the task and pick the most efficient action sequence based on the current observation diff."
         )

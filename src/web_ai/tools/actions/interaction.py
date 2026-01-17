@@ -153,6 +153,9 @@ def execute_type(action: Type, context: ToolContext) -> ToolResult:
             page.keyboard.type(action.text)
         else:
             return ToolResult(False, f"Element {action.index} has no handle or bbox")
+        if _looks_like_search_field(element.name):
+            page.keyboard.press("Enter")
+            context.session.wait_for_idle()
         if _looks_sensitive(element.name):
             return ToolResult(True, f"Typed into element {action.index} (sensitive)")
         return ToolResult(True, f"Typed into element {action.index}")
@@ -178,4 +181,12 @@ def _looks_sensitive(name: Optional[str]) -> bool:
         return False
     lowered = name.lower()
     tokens = ("password", "пароль", "cvv", "card", "otp", "код", "sms", "2fa")
+    return any(token in lowered for token in tokens)
+
+
+def _looks_like_search_field(name: Optional[str]) -> bool:
+    if not name:
+        return False
+    lowered = name.lower()
+    tokens = ("search", "поиск", "найти", "query")
     return any(token in lowered for token in tokens)

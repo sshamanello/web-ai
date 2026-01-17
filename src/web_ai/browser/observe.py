@@ -11,7 +11,7 @@ from playwright.sync_api import Page
 
 from .cdp_snapshot import capture_snapshot_meta
 from .dom_index import ObservationElement, build_element_index
-from ..config.settings import SCREENSHOT_DIR
+from ..config.settings import CAPTURE_SNAPSHOT_META, SCREENSHOT_DIR
 from ..utils.logging import log_warn
 
 
@@ -43,7 +43,7 @@ def observe(page: Page, take_screenshot: bool = False) -> Observation:
         elements = build_element_index(page, use_cdp_snapshot=use_cdp_snapshot)
     except Exception:
         elements = []
-    snapshot_meta = capture_snapshot_meta(page)
+    snapshot_meta = capture_snapshot_meta(page) if CAPTURE_SNAPSHOT_META else None
     screenshot_path: Optional[Path] = None
     if take_screenshot:
         SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)

@@ -349,12 +349,16 @@ class WebAIAgent:
     def _looks_like_2fa(self, observation) -> bool:
         url = (observation.url or "").lower()
         title = (observation.title or "").lower()
-        if any(token in url for token in ("2fa", "two-factor", "verify", "otp", "challenge")):
+        if any(token in url for token in ("2fa", "two-factor", "otp", "challenge")):
             return True
-        if any(token in title for token in ("2fa", "two-factor", "verification", "код", "подтверд")):
-            return True
+        if any(token in title for token in ("2fa", "two-factor", "verification", "подтверд")):
+            if any(token in url for token in ("login", "signin", "auth", "account", "password", "verify")):
+                return True
         for elem in observation.elements:
             name = (elem.name or "").lower()
+            role = (elem.role or "").lower()
+            if role not in ("textbox", "input"):
+                continue
             if any(token in name for token in ("otp", "code", "sms", "verification", "код", "смс")):
                 return True
         return False
@@ -421,8 +425,6 @@ class WebAIAgent:
             name = (elem.name or "").lower() if elem else ""
             if any(k in name for k in ("password", "пароль", "card", "cvv", "otp", "код")):
                 return "Security confirmation required: Typing sensitive data"
-        if isinstance(action, Press) and action.key.lower() in ("enter", "return"):
-            return "Security confirmation required: Press Enter"
         return None
 
     def _await_user_confirmation(

@@ -39,24 +39,7 @@ class ObservationElement:
 
 
 def _scope_hint(handle: ElementHandle) -> Optional[str]:
-    try:
-        return handle.evaluate(
-            """
-            (element) => {
-                const container = element.closest('header, form, dialog, nav, section');
-                if (!container) return null;
-                const label =
-                    container.getAttribute('aria-label') ||
-                    container.getAttribute('role') ||
-                    container.id ||
-                    container.className ||
-                    container.tagName.toLowerCase();
-                return label;
-            }
-            """
-        )
-    except Exception:
-        return None
+    return None
 
 
 def _get_text(handle: ElementHandle) -> str:
@@ -65,9 +48,10 @@ def _get_text(handle: ElementHandle) -> str:
         if value:
             return value.strip()
     try:
-        text = handle.inner_text()
+        text = handle.text_content()
         if text:
-            return text.strip()
+            cleaned = text.strip()
+            return cleaned[:120]
     except Exception:
         pass
     return ""
@@ -103,20 +87,7 @@ def _is_clickable(handle: ElementHandle, tag: str, role: str) -> bool:
         return True
     if role in ("button", "link", "menuitem", "checkbox", "radio"):
         return True
-    try:
-        return bool(
-            handle.evaluate(
-                """
-                (el) => {
-                    if (el.onclick) return true;
-                    const style = window.getComputedStyle(el);
-                    return style.cursor === 'pointer';
-                }
-                """
-            )
-        )
-    except Exception:
-        return False
+    return False
 
 
 def _get_state(handle: ElementHandle) -> Dict[str, Any]:
@@ -137,7 +108,7 @@ def _get_state(handle: ElementHandle) -> Dict[str, Any]:
 
 def build_element_index(
     page: Page,
-    max_elements: int = 200,
+    max_elements: int = 120,
     use_cdp_snapshot: bool = True,
 ) -> List[ObservationElement]:
     """Collect interactive DOM snippets for observation."""
@@ -168,33 +139,16 @@ def build_element_index(
             role_attr = handle.get_attribute("role")
             type_attr = handle.get_attribute("type")
             role = _infer_role(tag, role_attr, type_attr)
-            name = _get_text(handle) or role
             state = _get_state(handle)
             visible = handle.is_visible()
+            if not visible:
+                continue
             enabled = not bool(handle.get_attribute("disabled"))
+            name = _get_text(handle) or role
             bbox = None
-            try:
-                box = handle.bounding_box()
-                if box:
-                    bbox = Bbox(
-                        x=box["x"], y=box["y"], width=box["width"], height=box["height"]
-                    )
-            except Exception:
-                bbox = None
             scope = _scope_hint(handle)
             clickable = _is_clickable(handle, tag, role)
-            in_viewport = False
-            try:
-                viewport = page.viewport_size
-                if bbox and viewport:
-                    in_viewport = (
-                        bbox.x + bbox.width > 0
-                        and bbox.y + bbox.height > 0
-                        and bbox.x < viewport["width"]
-                        and bbox.y < viewport["height"]
-                    )
-            except Exception:
-                in_viewport = False
+            in_viewport = visible
             element = ObservationElement(
                 index=len(result),
                 handle=handle,
@@ -226,7 +180,7 @@ def build_element_index_cdp(page: Page, max_elements: int = 200) -> List[Observa
         snapshot = cdp.send(
             "DOMSnapshot.captureSnapshot",
             {
-                "computedStyles": ["display", "visibility", "cursor"],
+                "computedStyles": [],
                 "includeDOMRects": True,
                 "includePaintOrder": False,
             },

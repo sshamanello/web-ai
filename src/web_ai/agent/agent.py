@@ -173,6 +173,11 @@ class WebAIAgent:
                     summary = self._summarize_extracted_text(text, state.task)
                     if summary:
                         state.add_memory_line(f"Extracted summary: {summary}")
+                        state.last_extracted_summary = summary
+                    elif text:
+                        fallback = text.strip().replace("\n", " ")
+                        fallback = fallback[:600]
+                        state.last_extracted_summary = fallback
                 if action_desc == Done.__name__:
                     log_info("Done action executed; concluding current run")
                     done_action_executed = True
@@ -259,6 +264,11 @@ class WebAIAgent:
                 log_info("Ending this agent run after Done action.")
                 return self._finalize_history(history, state.task)
         log_info("Reached maximum steps without finishing the task")
+        if not history.done:
+            if state.captcha_detected:
+                history.mark_done("CAPTCHA detected; please solve it and resume the task.")
+            elif state.last_extracted_summary:
+                history.mark_done(f"Partial result (may be incomplete): {state.last_extracted_summary}")
         return self._finalize_history(history, state.task)
 
     def _handle_manual_checkpoint(
@@ -273,6 +283,8 @@ class WebAIAgent:
         if not reason:
             return observation
         log_info(f"Manual checkpoint required: {reason}")
+        if "captcha" in reason.lower():
+            state.captcha_detected = True
         if pause_handler:
             pause_handler(reason)
         last_notice = time.monotonic()

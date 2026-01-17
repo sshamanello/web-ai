@@ -50,13 +50,13 @@ def observe(page: Page, take_screenshot: bool = False) -> Observation:
         filename = f"screenshot-{int(time.time())}.png"
         screenshot_path = SCREENSHOT_DIR / filename
         try:
-            page.screenshot(path=str(screenshot_path), full_page=True)
+            page.screenshot(path=str(screenshot_path), full_page=False, timeout=15000)
         except Exception as exc:
-            log_warn(f"Observation screenshot failed (full_page=True): {exc}")
+            log_warn(f"Observation screenshot failed (full_page=False): {exc}")
             try:
-                page.screenshot(path=str(screenshot_path), full_page=False)
+                page.screenshot(path=str(screenshot_path), full_page=True, timeout=30000)
             except Exception as exc2:
-                log_warn(f"Observation screenshot failed (fallback): {exc2}")
+                log_warn(f"Observation screenshot failed (fallback full_page=True): {exc2}")
                 screenshot_path = None
     return Observation(
         url=url,

@@ -28,6 +28,8 @@ class AgentState:
     action_history: List[Tuple[str, str]] = field(default_factory=list)
     last_diff: Optional[ObservationDiff] = None
     about_blank_steps: int = 0
+    captcha_detected: bool = False
+    last_extracted_summary: Optional[str] = None
 
     def add_memory_line(self, line: str) -> None:
         self.memory_lines.append(line)

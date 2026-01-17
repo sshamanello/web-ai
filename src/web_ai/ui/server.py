@@ -253,7 +253,8 @@ class SettingsHandler(SimpleHTTPRequestHandler):
         self.wfile.write(json.dumps(payload).encode("utf-8"))
 
     def _serve_artifact(self) -> None:
-        rel = self.path.removeprefix("/").replace("/", "\\")
+        parsed = urlparse(self.path)
+        rel = parsed.path.removeprefix("/").replace("/", "\\")
         if not rel.lower().startswith("artifacts\\"):
             self.send_error(404, "File not found")
             return

@@ -63,6 +63,7 @@ class LLMDecision:
     actions: List[BaseModel]
     memory_updates: List[str] = field(default_factory=list)
     plan: List[str] = field(default_factory=list)
+    subgoals: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -84,6 +85,9 @@ class LLMClient:
     def judge_step(self, context: str) -> JudgeDecision:
         raise NotImplementedError
 
+    def extract_structured(self, text: str, task: str) -> Dict[str, Any]:
+        raise NotImplementedError
+
     def summarize_text(self, text: str, task: str) -> str:
         raise NotImplementedError
 
@@ -94,6 +98,9 @@ class LLMClient:
         steps: List[str],
         screenshot_paths: List[str],
     ) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def detect_captcha(self, context: str) -> bool:
         raise NotImplementedError
 
 
@@ -126,6 +133,7 @@ class AnthropicClient(LLMClient):
             "{\n"
             "  \"next_goal\": \"string\",\n"
             "  \"plan\": [\"short step 1\", \"short step 2\"],\n"
+            "  \"subgoals\": [\"optional subgoal 1\", \"optional subgoal 2\"],\n"
             "  \"memory_updates\": [\"optional strings\"],\n"
             "  \"actions\": [{\"type\": \"ActionName\", \"params\": {}}]\n"
             "}\n"
@@ -141,6 +149,7 @@ class AnthropicClient(LLMClient):
             "- If typing in a search field, follow with Press Enter or click the search button.\n"
             "- Do not repeat identical Type actions on the same element if the URL did not change; try a submit action.\n"
             "- For Scroll, always provide delta_y.\n"
+            "- If subgoals are not provided yet, propose 3-5 short subgoals.\n"
             "- If the task is already completed, output a single Done action with a short result.\n"
             "Goal: follow the task and pick the most efficient action sequence based on the current observation diff."
         )
@@ -151,6 +160,7 @@ class AnthropicClient(LLMClient):
             memory_updates=payload.get("memory_updates", []),
             actions=self._build_actions(payload.get("actions", [])),
             plan=payload.get("plan", []) or [],
+            subgoals=payload.get("subgoals", []) or [],
         )
 
     def judge_step(self, context: str) -> JudgeDecision:
@@ -191,6 +201,24 @@ class AnthropicClient(LLMClient):
         )
         return (response.content[0].text or "").strip()
 
+    def extract_structured(self, text: str, task: str) -> Dict[str, Any]:
+        content = (
+            "Return JSON with keys: summary (string), items (list), key_facts (list of strings).\n"
+            "Items should be objects with best-effort fields such as name/title, price, rating, link, date, notes.\n"
+            "Use only information present in the text.\n\n"
+            f"TASK:\n{task}\n\nTEXT:\n{text}"
+        )
+        response = self.client.messages.create(
+            model=self.model,
+            temperature=0.2,
+            max_tokens=512,
+            messages=[{"role": "user", "content": content}],
+        )
+        payload = _extract_json(response.content[0].text or "{}")
+        if not isinstance(payload, dict):
+            return {"summary": "", "items": [], "key_facts": [], "_raw": str(payload)}
+        return payload
+
     def judge_trajectory(
         self,
         task: str,
@@ -212,6 +240,22 @@ class AnthropicClient(LLMClient):
         if not isinstance(payload, dict):
             return {"verdict": False, "reason": "Invalid judge payload", "_raw": str(payload)}
         return payload
+
+    def detect_captcha(self, context: str) -> bool:
+        content = (
+            "Return JSON with fields: is_captcha (true/false), reason (short).\n"
+            f"CONTEXT:\n{context}"
+        )
+        response = self.client.messages.create(
+            model=self.model,
+            temperature=0.0,
+            max_tokens=256,
+            messages=[{"role": "user", "content": content}],
+        )
+        payload = _extract_json(response.content[0].text or "{}")
+        if not isinstance(payload, dict):
+            return False
+        return bool(payload.get("is_captcha", False))
 
     def _messages_json(self, content: str) -> Dict[str, Any]:
         response = self.client.messages.create(
@@ -251,6 +295,7 @@ class OpenAIClient(LLMClient):
             "{\n"
             "  \"next_goal\": \"string\",\n"
             "  \"plan\": [\"short step 1\", \"short step 2\"],\n"
+            "  \"subgoals\": [\"optional subgoal 1\", \"optional subgoal 2\"],\n"
             "  \"memory_updates\": [\"optional strings\"],\n"
             "  \"actions\": [{\"type\": \"ActionName\", \"params\": {}}]\n"
             "}\n"
@@ -267,6 +312,7 @@ class OpenAIClient(LLMClient):
             "- If typing in a search field, follow with Press Enter or click the search button.\n"
             "- Do not repeat identical Type actions on the same element if the URL did not change; try a submit action.\n"
             "- For Scroll, always provide delta_y.\n"
+            "- If subgoals are not provided yet, propose 3-5 short subgoals.\n"
             "- If the task is already completed, output a single Done action with a short result.\n"
             "Goal: follow the task and pick the most efficient action sequence based on the current observation diff."
         )
@@ -282,6 +328,7 @@ class OpenAIClient(LLMClient):
             memory_updates=payload.get("memory_updates", []),
             actions=self._build_actions(payload.get("actions", [])),
             plan=payload.get("plan", []) or [],
+            subgoals=payload.get("subgoals", []) or [],
         )
 
     def judge_step(self, context: str) -> JudgeDecision:
@@ -365,6 +412,28 @@ class OpenAIClient(LLMClient):
         )
         return (response.choices[0].message.content or "").strip()
 
+    def extract_structured(self, text: str, task: str) -> Dict[str, Any]:
+        prompt = (
+            "Return JSON with keys: summary (string), items (list), key_facts (list of strings).\n"
+            "Items should be objects with best-effort fields such as name/title, price, rating, link, date, notes.\n"
+            "Use only information present in the text.\n"
+        )
+        content = f"TASK:\n{task}\n\nTEXT:\n{text}"
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": "You extract structured data from text."},
+                {"role": "user", "content": f"{prompt}\n\n{content}"},
+            ],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+            timeout=self.timeout_s,
+        )
+        payload = json.loads(_strip_formatting(response.choices[0].message.content or "{}"))
+        if not isinstance(payload, dict):
+            return {"summary": "", "items": [], "key_facts": [], "_raw": str(payload)}
+        return payload
+
     def judge_trajectory(
         self,
         task: str,
@@ -415,6 +484,23 @@ class OpenAIClient(LLMClient):
         if not isinstance(payload, dict):
             return {"verdict": False, "reason": "Invalid judge payload", "_raw": str(payload)}
         return payload
+
+    def detect_captcha(self, context: str) -> bool:
+        prompt = "Return JSON with fields: is_captcha (true/false), reason (short)."
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": "You detect captcha pages from context."},
+                {"role": "user", "content": f"{prompt}\n\nCONTEXT:\n{context}"},
+            ],
+            temperature=0.0,
+            response_format={"type": "json_object"},
+            timeout=self.timeout_s,
+        )
+        payload = json.loads(_strip_formatting(response.choices[0].message.content or "{}"))
+        if not isinstance(payload, dict):
+            return False
+        return bool(payload.get("is_captcha", False))
 
     def _build_actions(self, entries: List[Dict[str, Any]]) -> List[BaseModel]:
         actions: List[BaseModel] = []

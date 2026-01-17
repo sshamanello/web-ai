@@ -10,6 +10,7 @@ from playwright.sync_api import TimeoutError
 from ..registry import ToolContext, ToolResult, registry
 from ..schemas import Done, Goto
 from ...utils.logging import log_info, log_warn
+from urllib.parse import urlparse
 
 
 @registry.register("Goto", Goto)
@@ -32,6 +33,16 @@ def execute_goto(action: Goto, context: ToolContext) -> ToolResult:
         context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         current_url = page.url if page else target
+        current_host = urlparse(current_url).hostname or ""
+        target_host = urlparse(target).hostname or ""
+        if target_host.endswith("yandex.ru") and current_host.endswith("dzen.ru"):
+            fallback_url = "https://ya.ru/"
+            if context.session.is_url_allowed(fallback_url):
+                log_warn("Goto: redirected to dzen.ru; retrying with ya.ru")
+                context.session.goto(fallback_url, timeout=nav_timeout_ms, wait_until="domcontentloaded")
+                context.session.wait_for_idle(timeout_ms=idle_timeout_ms)
+                current_url = page.url if page else fallback_url
+                elapsed_ms = int((time.monotonic() - started) * 1000)
         if not context.session.is_url_allowed(current_url):
             try:
                 context.session.goto("about:blank", timeout=5000, wait_until="commit")

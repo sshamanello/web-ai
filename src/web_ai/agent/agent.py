@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 from typing import List, Optional
+import re
+from urllib.parse import urljoin
 
 from ..agent.context import AgentContextBuilder
 from ..agent.critic import AgentCritic
@@ -93,8 +95,17 @@ class WebAIAgent:
             decision = self._maybe_finalize_after_repeat_extraction(
                 decision, state, diff
             )
+            decision = self._maybe_handle_repeated_clicks(
+                decision, state, diff, observation
+            )
+            decision = self._maybe_stop_on_repeat_clicks(decision, state, diff, observation)
+            if decision.subgoals and not state.subgoals:
+                state.subgoals = decision.subgoals[:6]
+                state.current_subgoal_index = 0
             if decision.next_goal:
                 current_goal = decision.next_goal
+                if state.subgoals and current_goal in state.subgoals:
+                    state.current_subgoal_index = state.subgoals.index(current_goal)
             if decision.plan:
                 state.last_plan = decision.plan[:2]
             for memory_line in decision.memory_updates:
@@ -112,6 +123,8 @@ class WebAIAgent:
                 if cancel_check and cancel_check():
                     log_info("Cancel requested; stopping actions.")
                     return history
+                if isinstance(action, Done):
+                    action = self._resolve_done_fallback(action, state)
                 if type(action).__name__ == "AskUser":
                     question = getattr(action, "question", "")
                     if assistant_request_handler:
@@ -170,6 +183,9 @@ class WebAIAgent:
                 last_action_desc = action_desc
                 if isinstance(action, ExtractVisibleText) and tool_result.success:
                     text = (tool_result.data or {}).get("text") or ""
+                    links = (tool_result.data or {}).get("links") or []
+                    if links:
+                        state.last_extracted_links = links
                     summary = self._summarize_extracted_text(text, state.task)
                     if summary:
                         state.add_memory_line(f"Extracted summary: {summary}")
@@ -178,6 +194,17 @@ class WebAIAgent:
                         fallback = text.strip().replace("\n", " ")
                         fallback = fallback[:600]
                         state.last_extracted_summary = fallback
+                    try:
+                        payload = text
+                        if links:
+                            payload = f"{text}\\n\\nLINKS:\\n" + "\\n".join(
+                                f"- {item.get('text','')} | {item.get('href','')}" for item in links
+                            )
+                        structured = self.llm_client.extract_structured(payload, state.task)
+                        if structured:
+                            state.last_structured_result = str(structured)
+                    except Exception as exc:  # noqa: BLE001
+                        log_error(f"Structured extract failed: {exc}")
                 if action_desc == Done.__name__:
                     log_info("Done action executed; concluding current run")
                     done_action_executed = True
@@ -251,6 +278,8 @@ class WebAIAgent:
                 judge = feedback.judge_decision
                 if judge.suggestion_goal:
                     current_goal = judge.suggestion_goal
+                    if state.subgoals and current_goal in state.subgoals:
+                        state.current_subgoal_index = state.subgoals.index(current_goal)
                 state.add_memory_line(judge.summary or "Judge suggested a new direction")
                 for mem_action in judge.suggestion_actions:
                     memo_desc = type(mem_action).__name__
@@ -267,6 +296,16 @@ class WebAIAgent:
         if not history.done:
             if state.captcha_detected:
                 history.mark_done("CAPTCHA detected; please solve it and resume the task.")
+            elif self._task_requests_links(state.task) and state.last_extracted_links:
+                formatted = self._format_links_result(
+                    state.last_extracted_links,
+                    base_url=(state.last_observation.url if state.last_observation else ""),
+                    max_links=self._requested_link_count(state.task),
+                )
+                if formatted:
+                    history.mark_done(formatted)
+            elif state.last_structured_result:
+                history.mark_done(f"Structured result (partial): {state.last_structured_result}")
             elif state.last_extracted_summary:
                 history.mark_done(f"Partial result (may be incomplete): {state.last_extracted_summary}")
         return self._finalize_history(history, state.task)
@@ -306,7 +345,18 @@ class WebAIAgent:
 
     def _checkpoint_reason(self, observation) -> Optional[str]:
         if self._looks_like_captcha(observation):
-            return "CAPTCHA detected"
+            try:
+                captcha_context = self.context_builder.build_context(
+                    state=AgentState(task="captcha_check"),
+                    current_goal="Detect captcha",
+                    observation=observation,
+                    diff=None,
+                    step=0,
+                )
+                if self.llm_client.detect_captcha(captcha_context):
+                    return "CAPTCHA detected"
+            except Exception:
+                return "CAPTCHA detected"
         if self._looks_like_login(observation):
             return "Login/verification step detected"
         if self._looks_like_2fa(observation):
@@ -361,10 +411,11 @@ class WebAIAgent:
     def _looks_like_2fa(self, observation) -> bool:
         url = (observation.url or "").lower()
         title = (observation.title or "").lower()
+        auth_tokens = ("login", "signin", "auth", "account", "password", "verify", "challenge")
         if any(token in url for token in ("2fa", "two-factor", "otp", "challenge")):
             return True
         if any(token in title for token in ("2fa", "two-factor", "verification", "подтверд")):
-            if any(token in url for token in ("login", "signin", "auth", "account", "password", "verify")):
+            if any(token in url for token in auth_tokens):
                 return True
         for elem in observation.elements:
             name = (elem.name or "").lower()
@@ -372,7 +423,10 @@ class WebAIAgent:
             if role not in ("textbox", "input"):
                 continue
             if any(token in name for token in ("otp", "code", "sms", "verification", "код", "смс")):
-                return True
+                if any(token in url for token in auth_tokens) or any(
+                    token in title for token in ("verification", "подтверд", "2fa", "two-factor")
+                ):
+                    return True
         return False
 
     def _try_click_continue(self, observation, state: AgentState) -> None:
@@ -494,9 +548,175 @@ class WebAIAgent:
         result_text = summary.replace("Extracted summary: ", "").strip()
         if not result_text:
             return decision
+        if self._task_requests_links(state.task) and state.last_extracted_links:
+            formatted = self._format_links_result(
+                state.last_extracted_links,
+                base_url=(state.last_observation.url if state.last_observation else ""),
+                max_links=self._requested_link_count(state.task),
+            )
+            if formatted:
+                decision.actions = [Done(result=formatted)]
+                decision.next_goal = "Finalize extracted answer"
+                return decision
         decision.actions = [Done(result=result_text)]
         decision.next_goal = "Finalize extracted answer"
         return decision
+
+    def _maybe_handle_repeated_clicks(self, decision, state: AgentState, diff, observation) -> object:
+        if not decision.actions:
+            return decision
+        only_clicks = all(type(action).__name__ == "Click" for action in decision.actions)
+        if not only_clicks:
+            return decision
+        tiny_diff = diff and (len(diff.added) + len(diff.removed) + len(diff.changed) <= 2)
+        if not tiny_diff or not state.action_history:
+            return decision
+        # Parse last two click targets from action history results.
+        click_indices: List[int] = []
+        for desc, result in reversed(state.action_history[-4:]):
+            if desc != "Click":
+                continue
+            match = re.search(r"Clicked element (\d+)", result)
+            if match:
+                click_indices.append(int(match.group(1)))
+            if len(click_indices) >= 2:
+                break
+        if len(click_indices) >= 2 and click_indices[0] == click_indices[1]:
+            if state.last_extracted_summary:
+                decision.actions = [Done(result=state.last_extracted_summary)]
+                decision.next_goal = "Finalize extracted answer"
+                return decision
+            decision.actions = [ExtractVisibleText()]
+            decision.next_goal = "Extract visible text after repeated click"
+            return decision
+        # If clicks keep failing, try extracting text instead of looping.
+        if "Element" in state.action_history[-1][1] and "not found" in state.action_history[-1][1]:
+            decision.actions = [ExtractVisibleText()]
+            decision.next_goal = "Extract visible text after click failure"
+            return decision
+        return decision
+
+    def _maybe_stop_on_repeat_clicks(self, decision, state: AgentState, diff, observation) -> object:
+        if not decision.actions:
+            return decision
+        tiny_diff = diff and (len(diff.added) + len(diff.removed) + len(diff.changed) <= 2)
+        if state.repeat_clicks >= 3 and tiny_diff:
+            if self._task_requests_links(state.task) and state.last_extracted_links:
+                formatted = self._format_links_result(
+                    state.last_extracted_links,
+                    base_url=(state.last_observation.url if state.last_observation else ""),
+                    max_links=self._requested_link_count(state.task),
+                )
+                if formatted:
+                    decision.actions = [Done(result=formatted)]
+                    decision.next_goal = "Finalize extracted answer"
+                    return decision
+            if state.last_structured_result:
+                decision.actions = [Done(result=state.last_structured_result)]
+                decision.next_goal = "Finalize extracted answer"
+                return decision
+            decision.actions = [ExtractVisibleText()]
+            decision.next_goal = "Extract visible text after repeated click loop"
+        return decision
+
+    def _resolve_done_fallback(self, action: Done, state: AgentState) -> Done:
+        result = (action.result or "").strip()
+        if self._task_requests_links(state.task) and state.last_extracted_links:
+            if "http" not in result.lower():
+                formatted = self._format_links_result(
+                    state.last_extracted_links,
+                    base_url=(state.last_observation.url if state.last_observation else ""),
+                    max_links=self._requested_link_count(state.task),
+                )
+                if formatted:
+                    return Done(result=formatted)
+        if not result:
+            if self._task_requests_links(state.task) and state.last_extracted_links:
+                formatted = self._format_links_result(
+                    state.last_extracted_links,
+                    base_url=(state.last_observation.url if state.last_observation else ""),
+                    max_links=self._requested_link_count(state.task),
+                )
+                if formatted:
+                    return Done(result=formatted)
+            if state.last_structured_result:
+                return Done(result=state.last_structured_result)
+            if state.last_extracted_summary:
+                return Done(result=state.last_extracted_summary)
+            return action
+        if state.task and state.task.lower() in result.lower():
+            if self._task_requests_links(state.task) and state.last_extracted_links:
+                formatted = self._format_links_result(
+                    state.last_extracted_links,
+                    base_url=(state.last_observation.url if state.last_observation else ""),
+                    max_links=self._requested_link_count(state.task),
+                )
+                if formatted:
+                    return Done(result=formatted)
+            if state.last_structured_result:
+                return Done(result=state.last_structured_result)
+            if state.last_extracted_summary:
+                return Done(result=state.last_extracted_summary)
+        if len(result.split()) < 6 and state.last_extracted_summary:
+            return Done(result=state.last_extracted_summary)
+        return action
+
+    def _task_requests_links(self, task: str) -> bool:
+        if not task:
+            return False
+        task_lower = task.lower()
+        return any(token in task_lower for token in ("ссылк", "link", "url", "urls"))
+
+    def _requested_link_count(self, task: str) -> int:
+        if not task:
+            return 5
+        match = re.search(r"\b(\d{1,2})\b", task)
+        if match:
+            return max(1, min(10, int(match.group(1))))
+        words = {
+            "одну": 1,
+            "один": 1,
+            "две": 2,
+            "два": 2,
+            "три": 3,
+            "четыре": 4,
+            "пять": 5,
+            "шесть": 6,
+            "семь": 7,
+            "восемь": 8,
+            "девять": 9,
+            "десять": 10,
+        }
+        task_lower = task.lower()
+        for word, value in words.items():
+            if word in task_lower:
+                return value
+        return 5
+
+    def _format_links_result(self, links: List[dict], base_url: str, max_links: int) -> Optional[str]:
+        if not links:
+            return None
+        seen = set()
+        items = []
+        for item in links:
+            href = (item or {}).get("href", "") or ""
+            text = (item or {}).get("text", "") or ""
+            href = href.strip()
+            if not href:
+                continue
+            absolute = urljoin(base_url, href)
+            if absolute in seen:
+                continue
+            seen.add(absolute)
+            label = text.strip()[:120] if text else absolute
+            items.append(f"{label} — {absolute}")
+            if len(items) >= max_links:
+                break
+        if not items:
+            return None
+        header = "Ссылки на предложения:"
+        lines = [f"{idx}. {item}" for idx, item in enumerate(items, start=1)]
+        return f"{header}\n" + "\n".join(lines)
 
     def _watch_about_blank(self, state: AgentState, observation) -> None:
         if observation.url == "about:blank":

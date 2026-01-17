@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, List
 
 from ..registry import ToolContext, ToolResult, registry
 from ..schemas import ExtractVisibleText, GetPageInfo
@@ -17,7 +17,49 @@ def execute_extract_visible_text(action: ExtractVisibleText, context: ToolContex
         text = page.inner_text("body")
         if action.limit_chars:
             text = text[: action.limit_chars]
-        return ToolResult(True, "Extracted visible text", {"text": text})
+        links: List[Dict[str, str]] = []
+        try:
+            links = page.evaluate(
+                """
+                () => {
+                    const anchors = Array.from(document.querySelectorAll('a[href]'));
+                    const seen = new Set();
+                    const results = [];
+                    const getLabel = (node) => {
+                        if (!node) return '';
+                        const direct = (node.innerText || node.textContent || '').trim();
+                        if (direct) return direct;
+                        const attrs = [
+                            node.getAttribute('aria-label'),
+                            node.getAttribute('title'),
+                            node.getAttribute('data-title'),
+                            node.getAttribute('data-name'),
+                        ];
+                        for (const attr of attrs) {
+                            if (attr) return attr.trim();
+                        }
+                        const img = node.querySelector && node.querySelector('img');
+                        if (img) {
+                            const alt = img.getAttribute('alt');
+                            if (alt) return alt.trim();
+                        }
+                        return '';
+                    };
+                    for (const a of anchors) {
+                        const href = a.getAttribute('href');
+                        if (!href || seen.has(href)) continue;
+                        const text = getLabel(a);
+                        results.push({ text: text.slice(0, 120), href });
+                        seen.add(href);
+                        if (results.length >= 60) break;
+                    }
+                    return results;
+                }
+                """
+            )
+        except Exception:
+            links = []
+        return ToolResult(True, "Extracted visible text", {"text": text, "links": links})
     except Exception as exc:
         return ToolResult(False, f"ExtractVisibleText failed: {exc}")
 

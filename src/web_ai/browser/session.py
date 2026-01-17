@@ -142,7 +142,10 @@ class BrowserSession:
         If keep_alive is enabled, close() becomes a no-op unless force=True.
         """
         if self.context and self.trace_enabled and self.trace_path:
-            self.context.tracing.stop(path=str(self.trace_path))
+            try:
+                self.context.tracing.stop(path=str(self.trace_path))
+            except Exception as exc:
+                log_warn(f"Tracing stop failed: {exc}")
         if self.context and self.profile_name and self.storage_state_path:
             try:
                 self.context.storage_state(path=str(self.storage_state_path))

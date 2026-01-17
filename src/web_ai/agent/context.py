@@ -39,6 +39,13 @@ class AgentContextBuilder:
             )
         if state.last_plan:
             sections.append("PLAN (next 1-2 steps):\n- " + "\n- ".join(state.last_plan))
+        if state.subgoals:
+            current = state.subgoals[state.current_subgoal_index] if state.current_subgoal_index < len(state.subgoals) else None
+            remaining = state.subgoals[state.current_subgoal_index + 1 :] if state.current_subgoal_index + 1 < len(state.subgoals) else []
+            if current:
+                sections.append(f"CURRENT SUBGOAL: {current}")
+            if remaining:
+                sections.append("REMAINING SUBGOALS:\n- " + "\n- ".join(remaining))
         if state.action_history:
             history_lines = [
                 f"- {desc}: {result}" for desc, result in state.action_history

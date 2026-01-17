@@ -30,6 +30,12 @@ class AgentState:
     about_blank_steps: int = 0
     captcha_detected: bool = False
     last_extracted_summary: Optional[str] = None
+    last_extracted_links: List[dict] = field(default_factory=list)
+    last_structured_result: Optional[str] = None
+    subgoals: List[str] = field(default_factory=list)
+    current_subgoal_index: int = 0
+    last_click_index: Optional[int] = None
+    repeat_clicks: int = 0
 
     def add_memory_line(self, line: str) -> None:
         self.memory_lines.append(line)
@@ -40,6 +46,17 @@ class AgentState:
         self.action_history.append((description, result))
         if len(self.action_history) > ACTION_HISTORY_LIMIT:
             self.action_history = self.action_history[-ACTION_HISTORY_LIMIT :]
+        if description == "Click":
+            import re
+
+            match = re.search(r"Clicked element (\d+)", result)
+            if match:
+                index = int(match.group(1))
+                if self.last_click_index == index:
+                    self.repeat_clicks += 1
+                else:
+                    self.last_click_index = index
+                    self.repeat_clicks = 1
 
     def update_observation(
         self, observation: Observation, diff: Optional[ObservationDiff] = None

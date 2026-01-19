@@ -25,7 +25,7 @@ from ..tools.schemas import (
     Type as TypeAction,
     WaitForIdle,
 )
-from ..utils.logging import log_warn
+from ..utils.logging import log_warn, log_info, log_error
 
 
 ACTION_SCHEMAS: Dict[str, Type[BaseModel]] = {
@@ -41,6 +41,33 @@ ACTION_SCHEMAS: Dict[str, Type[BaseModel]] = {
     "Done": Done,
 }
 
+# Fuzzy mapping for common LLM mistakes
+ACTION_ALIASES: Dict[str, str] = {
+    "action": "Click",
+    "extract": "ExtractVisibleText",
+    "goto": "Goto",
+    "navigate": "Goto",
+    "type": "Type",
+    "input": "Type",
+    "enter": "Press",
+    "click": "Click",
+    "scroll": "Scroll",
+    "done": "Done",
+    "finish": "Done",
+    "search": "Type",
+    # Common hallucinated action types - map to ExtractVisibleText
+    "extractproductlinks": "ExtractVisibleText",
+    "extractlinks": "ExtractVisibleText",
+    "getlinks": "ExtractVisibleText",
+    "sortbyrating": "ExtractVisibleText",
+    "sortproducts": "ExtractVisibleText",
+    "filterbyrating": "Click",
+    "selectproducts": "Click",
+    "analyzeproducts": "ExtractVisibleText",
+    "collectlinks": "ExtractVisibleText",
+    "scrapeproducts": "ExtractVisibleText",
+}
+
 
 def _strip_formatting(text: str) -> str:
     no_backticks = re.sub(r"```(?:json)?", "", text, flags=re.IGNORECASE)
@@ -48,13 +75,19 @@ def _strip_formatting(text: str) -> str:
 
 
 def _extract_json(text: str) -> Dict[str, Any]:
+    """Extract JSON from LLM response with improved error handling and logging."""
     cleaned = _strip_formatting(text)
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start == -1 or end == -1:
+        log_error(f"Failed to find JSON in response: {text[:500]}...")
         raise ValueError("LLM response does not contain JSON")
     snippet = cleaned[start : end + 1]
-    return json.loads(snippet)
+    try:
+        return json.loads(snippet)
+    except json.JSONDecodeError as e:
+        log_error(f"JSON decode error: {e}. Snippet: {snippet[:500]}...")
+        raise ValueError(f"Invalid JSON: {e}") from e
 
 
 @dataclass
@@ -291,38 +324,62 @@ class OpenAIClient(LLMClient):
 
     def decide_next_actions(self, context: str, tools: List[str]) -> LLMDecision:
         planner_prompt = (
-            "You are a structured agent planner. Respond only with JSON that contains:\n"
+            "You are an intelligent browser automation agent. Analyze the page state and decide next actions.\n\n"
+            "Respond ONLY with valid JSON (no markdown, no code blocks):\n"
             "{\n"
-            "  \"next_goal\": \"string\",\n"
-            "  \"plan\": [\"short step 1\", \"short step 2\"],\n"
-            "  \"subgoals\": [\"optional subgoal 1\", \"optional subgoal 2\"],\n"
-            "  \"memory_updates\": [\"optional strings\"],\n"
-            "  \"actions\": [{\"type\": \"ActionName\", \"params\": {}}]\n"
-            "}\n"
-            f"Available actions: {', '.join(tools)}\n"
-            "Rules:\n"
-            "- Output RAW JSON only (no markdown/code fences).\n"
-            "- Use only the available actions and their schema fields.\n"
-            "- Prefer element index from observation; use selector only if index is not available.\n"
-            "- Keep actions per step <= 3.\n"
-            "- If any action would be destructive or unsafe, propose it explicitly and expect manual confirmation.\n"
-            "- If URL is about:blank or there are no interactive elements, do NOT use ExtractVisibleText.\n"
-            "- In that case, choose a sensible Goto that is relevant to the task.\n"
-            "- Never use example.com or other placeholder domains.\n"
-            "- If typing in a search field, follow with Press Enter or click the search button.\n"
-            "- Do not repeat identical Type actions on the same element if the URL did not change; try a submit action.\n"
-            "- For Scroll, always provide delta_y.\n"
-            "- If subgoals are not provided yet, propose 3-5 short subgoals.\n"
-            "- If the task is already completed, output a single Done action with a short result.\n"
-            "Goal: follow the task and pick the most efficient action sequence based on the current observation diff."
+            "  \"next_goal\": \"brief description of immediate objective\",\n"
+            "  \"plan\": [\"step 1\", \"step 2\"],\n"
+            "  \"subgoals\": [\"optional milestone 1\", \"optional milestone 2\"],\n"
+            "  \"memory_updates\": [\"important facts to remember\"],\n"
+            "  \"actions\": [\n"
+            "    {\"type\": \"ActionName\", \"params\": {\"param1\": \"value1\"}}\n"
+            "  ]\n"
+            "}\n\n"
+            f"Available actions (ONLY these - NEVER invent new types):\n"
+            f"{', '.join(tools)}\n\n"
+            "Action schemas (EXACT format required):\n"
+            "- Goto: {\"type\": \"Goto\", \"params\": {\"url\": \"https://example.com\"}}\n"
+            "- Click: {\"type\": \"Click\", \"params\": {\"index\": 123}} or {\"selector\": \"css-selector\"}\n"
+            "- Type: {\"type\": \"Type\", \"params\": {\"index\": 123, \"text\": \"text to type\"}}\n"
+            "- Press: {\"type\": \"Press\", \"params\": {\"key\": \"Enter\"}}\n"
+            "- Scroll: {\"type\": \"Scroll\", \"params\": {\"delta_y\": 600}}\n"
+            "- ExtractVisibleText: {\"type\": \"ExtractVisibleText\", \"params\": {}} or {\"limit_chars\": 2000}\n"
+            "- WaitForIdle: {\"type\": \"WaitForIdle\", \"params\": {}}\n"
+            "- Done: {\"type\": \"Done\", \"params\": {\"result\": \"ACTUAL ANSWER to user's question\"}}\n\n"
+            "CRITICAL RULES:\n"
+            "1. Output ONLY raw JSON - no ```json``` markers, no markdown formatting\n"
+            "2. NEVER invent action types like 'ExtractLinks', 'SortByRating', 'SelectProducts' - these DON'T EXIST\n"
+            "3. Use ONLY the available actions listed above\n"
+            "4. ExtractVisibleText gets page content - use ONCE per page, then Done with actual answer\n"
+            "5. Use element INDEX from observation (prefer over selector)\n"
+            "6. Maximum 3 actions per response\n"
+            "7. If page is about:blank, use Goto to navigate\n"
+            "8. After typing in search: Press Enter or Click search button\n"
+            "9. CRITICAL: Done result must be the ACTUAL ANSWER, not a repeat of the task\n"
+            "   - BAD: \"Find 5 products\" (this is the task, not the answer)\n"
+            "   - GOOD: \"Here are the top 5 products: 1. Product A ($100) - https://link...\"\n"
+            "10. Don't repeat ExtractVisibleText if URL didn't change - you already have the data\n\n"
+            "How to complete tasks like 'find top 5 products':\n"
+            "- Navigate to site (Goto)\n"
+            "- Search for product (Type + Press Enter)\n"
+            "- ExtractVisibleText ONCE to get product data\n"
+            "- Done with ACTUAL formatted list: \"Top 5 Macbook M1 offers:\\n1. Product name - price - link\\n2. ...\"\n\n"
+            "IMPORTANT: When using Done, provide the ACTUAL ANSWER based on extracted data, not the task description."
         )
         content = "CONTEXT:\n" f"{context}\n\n" + planner_prompt
         payload = self._chat_json(
             [
-                {"role": "system", "content": "You are a deterministic browser automation planner."},
+                {"role": "system", "content": "You are a browser automation agent. Use ONLY the provided action types. NEVER invent new ones. When using Done, always provide the actual answer, not the task."},
                 {"role": "user", "content": content},
             ]
         )
+
+        # Log the raw LLM response for debugging
+        log_info(f"LLM response - next_goal: {payload.get('next_goal')}")
+        log_info(f"LLM response - plan: {payload.get('plan', [])}")
+        log_info(f"LLM response - subgoals: {payload.get('subgoals', [])}")
+        log_info(f"LLM response - actions count: {len(payload.get('actions', []))}")
+
         return LLMDecision(
             next_goal=payload.get("next_goal"),
             memory_updates=payload.get("memory_updates", []),
@@ -333,25 +390,27 @@ class OpenAIClient(LLMClient):
 
     def judge_step(self, context: str) -> JudgeDecision:
         critic_template = (
+            "Evaluate the agent's progress and determine if the task is complete.\n\n"
             "CONTEXT:\n"
             f"{context}\n\n"
-            "Return RAW JSON matching:\n"
+            "Return ONLY raw JSON (no markdown):\n"
             "{\n"
-            "  \"is_progress\": true,\n"
-            "  \"is_done\": false,\n"
-            "  \"done_result\": null,\n"
-            "  \"suggestion_goal\": null,\n"
-            "  \"suggestion_actions\": [],\n"
-            "  \"summary\": \"optional\"\n"
-            "}\n"
+            "  \"is_progress\": true/false,\n"
+            "  \"is_done\": true/false,\n"
+            "  \"done_result\": \"summary if task is complete, else null\",\n"
+            "  \"suggestion_goal\": \"alternative goal if stuck, else null\",\n"
+            "  \"suggestion_actions\": [{\"type\": \"Action\", \"params\": {}}],\n"
+            "  \"summary\": \"brief observation\"\n"
+            "}\n\n"
             "Rules:\n"
-            "- Output RAW JSON only.\n"
-            "- Mark is_done=true ONLY if the task is fully satisfied in the current page state.\n"
-            "- If is_done=true, provide done_result (1-2 sentences) and leave suggestion_actions empty.\n"
+            "- is_done=true ONLY if task is FULLY satisfied and user would be satisfied with the result\n"
+            "- is_progress=false if agent is repeating same actions or stuck in a loop\n"
+            "- If is_done=true, provide done_result (1-2 sentences) and empty suggestion_actions\n"
+            "- If stuck, provide suggestion_goal and optionally suggestion_actions to recover\n"
         )
         payload = self._chat_json(
             [
-                {"role": "system", "content": "You are a critic evaluating progress."},
+                {"role": "system", "content": "You are an objective progress evaluator. Respond only with JSON."},
                 {"role": "user", "content": critic_template},
             ]
         )
@@ -503,21 +562,52 @@ class OpenAIClient(LLMClient):
         return bool(payload.get("is_captcha", False))
 
     def _build_actions(self, entries: List[Dict[str, Any]]) -> List[BaseModel]:
+        """Build action objects from LLM response with improved validation."""
         actions: List[BaseModel] = []
         if not isinstance(entries, list):
+            log_error(f"Actions is not a list: {type(entries)} = {entries}")
             return actions
-        for entry in entries:
+
+        for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
+                log_warn(f"Action {idx} is not a dict: {type(entry)} = {entry}")
                 continue
+
             action_type = entry.get("type")
             params = entry.get("params") or {}
-            schema = ACTION_SCHEMAS.get(action_type)
-            if not schema:
+
+            if not action_type:
+                log_warn(f"Action {idx} missing 'type' field: {entry}")
                 continue
+
+            # Try exact match first
+            schema = ACTION_SCHEMAS.get(action_type)
+
+            # Try fuzzy match if exact failed
+            if not schema:
+                normalized = action_type.strip().lower()
+                if normalized in ACTION_ALIASES:
+                    action_type = ACTION_ALIASES[normalized]
+                    schema = ACTION_SCHEMAS.get(action_type)
+                    log_info(f"Action {idx}: Mapped '{entry.get('type')}' -> '{action_type}'")
+
+            if not schema:
+                log_warn(f"Action {idx}: Unknown type '{action_type}'. Available: {list(ACTION_SCHEMAS.keys())}")
+                continue
+
             try:
-                actions.append(schema(**params))
-            except Exception as exc:  # noqa: BLE001
-                log_warn(f"Skipping invalid action {action_type}: {exc}")
+                action_obj = schema(**params)
+                actions.append(action_obj)
+                log_info(f"Parsed action {idx}: {action_type} with params: {params}")
+            except Exception as exc:
+                log_error(f"Action {idx} ({action_type}) validation failed: {exc}. Params: {params}")
+                # Continue with other actions instead of failing completely
+
+        if not actions and entries:
+            log_error(f"Failed to parse ANY actions from {len(entries)} entries")
+        elif actions:
+            log_info(f"Successfully parsed {len(actions)}/{len(entries)} actions")
+
         return actions
 
     @staticmethod

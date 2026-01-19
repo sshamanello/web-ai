@@ -8,9 +8,9 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class ObservationLimits:
-    max_elements_full: int = 80
-    max_elements_diff: int = 40
-    max_chars_total: int = 6000
+    max_elements_full: int = 120
+    max_elements_diff: int = 60
+    max_chars_total: int = 12000
     preferred_roles: tuple[str, ...] = (
         "textbox",
         "combobox",

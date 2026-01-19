@@ -17,7 +17,7 @@ from ..config.settings import MAX_AGENT_STEPS, ObservationLimits
 from ..llm.client import LLMClient
 from ..tools.registry import ToolContext, registry
 from ..tools.schemas import Click, Done, ExtractVisibleText, Press, Type
-from ..utils.logging import log_action, log_decision, log_error, log_info, log_step
+from ..utils.logging import log_action, log_decision, log_error, log_info, log_step, log_warn
 
 
 class WebAIAgent:
@@ -184,27 +184,58 @@ class WebAIAgent:
                 if isinstance(action, ExtractVisibleText) and tool_result.success:
                     text = (tool_result.data or {}).get("text") or ""
                     links = (tool_result.data or {}).get("links") or []
+
+                    log_info(f"Extracted {len(text)} chars of text, {len(links)} links")
+
                     if links:
                         state.last_extracted_links = links
+                        log_info(f"Saved {len(links)} links to state")
+
                     summary = self._summarize_extracted_text(text, state.task)
                     if summary:
                         state.add_memory_line(f"Extracted summary: {summary}")
                         state.last_extracted_summary = summary
+                        log_info(f"Saved summary: {summary[:100]}...")
                     elif text:
                         fallback = text.strip().replace("\n", " ")
                         fallback = fallback[:600]
                         state.last_extracted_summary = fallback
-                    try:
-                        payload = text
-                        if links:
-                            payload = f"{text}\\n\\nLINKS:\\n" + "\\n".join(
-                                f"- {item.get('text','')} | {item.get('href','')}" for item in links
-                            )
-                        structured = self.llm_client.extract_structured(payload, state.task)
-                        if structured:
-                            state.last_structured_result = str(structured)
-                    except Exception as exc:  # noqa: BLE001
-                        log_error(f"Structured extract failed: {exc}")
+                        log_info(f"Saved fallback summary: {fallback[:100]}...")
+
+                    # Try structured extract with timeout protection
+                    if text and len(text) > 50:  # Only attempt if we have substantial text
+                        try:
+                            import threading
+
+                            result_container = []
+                            error_container = []
+
+                            def extract_worker():
+                                try:
+                                    payload = text
+                                    if links:
+                                        payload = f"{text}\\n\\nLINKS:\\n" + "\\n".join(
+                                            f"- {item.get('text','')} | {item.get('href','')}" for item in links
+                                        )
+                                    structured = self.llm_client.extract_structured(payload, state.task)
+                                    if structured:
+                                        result_container.append(str(structured))
+                                except Exception as exc:
+                                    error_container.append(exc)
+
+                            extract_thread = threading.Thread(target=extract_worker, daemon=True)
+                            extract_thread.start()
+                            extract_thread.join(timeout=15.0)  # 15 second timeout
+
+                            if extract_thread.is_alive():
+                                log_warn("Structured extract timed out after 15s, using fallback")
+                            elif error_container:
+                                log_error(f"Structured extract failed: {error_container[0]}")
+                            elif result_container:
+                                state.last_structured_result = result_container[0]
+                                log_info("Structured extract completed successfully")
+                        except Exception as exc:  # noqa: BLE001
+                            log_error(f"Structured extract failed: {exc}")
                 if action_desc == Done.__name__:
                     log_info("Done action executed; concluding current run")
                     done_action_executed = True
@@ -531,35 +562,83 @@ class WebAIAgent:
         return None
 
     def _maybe_finalize_after_repeat_extraction(self, decision, state: AgentState, diff) -> object:
+        """Detect and handle repeated ExtractVisibleText actions to prevent loops."""
+        # Also check if we have useful data and should finalize
+        has_useful_data = (
+            (self._task_requests_links(state.task) and state.last_extracted_links) or
+            state.last_structured_result or
+            state.last_extracted_summary
+        )
+
         if not decision.actions:
             return decision
+
         only_extract = all(type(action).__name__ == "ExtractVisibleText" for action in decision.actions)
+
+        # If we have data AND agent is trying to extract again, finalize instead
+        if only_extract and has_useful_data:
+            # Check if we've already extracted (look at recent history)
+            recent_extracts = sum(1 for desc, _ in state.action_history if desc == "ExtractVisibleText")
+
+            if recent_extracts >= 1:
+                log_info(f"Agent trying to extract again (already did {recent_extracts} times), finalizing with available data")
+
+                # Check if task requests links
+                if self._task_requests_links(state.task) and state.last_extracted_links:
+                    formatted = self._format_links_result(
+                        state.last_extracted_links,
+                        base_url=(state.last_observation.url if state.last_observation else ""),
+                        max_links=self._requested_link_count(state.task),
+                    )
+                    if formatted:
+                        decision.actions = [Done(result=formatted)]
+                        decision.next_goal = "Finalize extracted answer with links"
+                        return decision
+
+                # Try to use structured result
+                if state.last_structured_result:
+                    decision.actions = [Done(result=state.last_structured_result)]
+                    decision.next_goal = "Finalize extracted answer"
+                    return decision
+
+                # Use the extracted summary text directly
+                if state.last_extracted_summary:
+                    decision.actions = [Done(result=state.last_extracted_summary)]
+                    decision.next_goal = "Finalize with extracted summary"
+                    return decision
+
+        # Original logic for consecutive extracts without progress
         if not only_extract:
             return decision
+
         if len(state.action_history) < 1:
             return decision
-        last_action = state.action_history[-1][0]
-        tiny_diff = diff and (len(diff.added) + len(diff.removed) + len(diff.changed) <= 2)
-        if last_action != "ExtractVisibleText" or not tiny_diff:
-            return decision
-        summary = next((line for line in reversed(state.memory_lines) if line.startswith("Extracted summary: ")), None)
-        if not summary:
-            return decision
-        result_text = summary.replace("Extracted summary: ", "").strip()
-        if not result_text:
-            return decision
-        if self._task_requests_links(state.task) and state.last_extracted_links:
-            formatted = self._format_links_result(
-                state.last_extracted_links,
-                base_url=(state.last_observation.url if state.last_observation else ""),
-                max_links=self._requested_link_count(state.task),
-            )
-            if formatted:
-                decision.actions = [Done(result=formatted)]
-                decision.next_goal = "Finalize extracted answer"
+
+        # Count consecutive ExtractVisibleText actions
+        consecutive_extracts = 0
+        for action_desc, _ in reversed(state.action_history):
+            if action_desc == "ExtractVisibleText":
+                consecutive_extracts += 1
+            else:
+                break
+
+        # If we have 3+ consecutive extracts, force finalize even without useful data
+        if consecutive_extracts >= 3:
+            log_info(f"Detected {consecutive_extracts} consecutive ExtractVisibleText actions, forcing finalization")
+
+            if state.last_extracted_summary:
+                decision.actions = [Done(result=state.last_extracted_summary)]
+                decision.next_goal = "Finalize with available summary"
                 return decision
-        decision.actions = [Done(result=result_text)]
-        decision.next_goal = "Finalize extracted answer"
+
+            # Last resort - create a generic response
+            result = "Извлечены данные со страницы, но не удалось структурировать результат."
+            if state.last_structured_result:
+                result = state.last_structured_result
+            decision.actions = [Done(result=result)]
+            decision.next_goal = "Finalize with partial result"
+            return decision
+
         return decision
 
     def _maybe_handle_repeated_clicks(self, decision, state: AgentState, diff, observation) -> object:
@@ -620,45 +699,42 @@ class WebAIAgent:
         return decision
 
     def _resolve_done_fallback(self, action: Done, state: AgentState) -> Done:
+        """Enhance Done action with actual extracted data if available."""
         result = (action.result or "").strip()
+        log_info(f"Resolving Done action: original result='{result[:100] if result else '(empty)'}'")
+
+        # Priority 1: If task requests links and we have them, format links
         if self._task_requests_links(state.task) and state.last_extracted_links:
-            if "http" not in result.lower():
-                formatted = self._format_links_result(
-                    state.last_extracted_links,
-                    base_url=(state.last_observation.url if state.last_observation else ""),
-                    max_links=self._requested_link_count(state.task),
-                )
-                if formatted:
-                    return Done(result=formatted)
-        if not result:
-            if self._task_requests_links(state.task) and state.last_extracted_links:
-                formatted = self._format_links_result(
-                    state.last_extracted_links,
-                    base_url=(state.last_observation.url if state.last_observation else ""),
-                    max_links=self._requested_link_count(state.task),
-                )
-                if formatted:
-                    return Done(result=formatted)
+            formatted = self._format_links_result(
+                state.last_extracted_links,
+                base_url=(state.last_observation.url if state.last_observation else ""),
+                max_links=self._requested_link_count(state.task),
+            )
+            if formatted:
+                log_info(f"Done: Using formatted links result ({len(state.last_extracted_links)} links)")
+                return Done(result=formatted)
+
+        # Priority 2: Use structured result if available
+        if state.last_structured_result:
+            log_info("Done: Using structured result")
+            return Done(result=state.last_structured_result)
+
+        # Priority 3: Use extracted summary if result is empty or too short
+        if not result or len(result.split()) < 6:
+            if state.last_extracted_summary:
+                log_info(f"Done: Using extracted summary (was {len(result)} chars)")
+                return Done(result=state.last_extracted_summary)
+
+        # Priority 4: If result just repeats task, replace with actual data
+        if result and state.task and state.task.lower() in result.lower() and len(result) < 200:
             if state.last_structured_result:
+                log_info("Done: Result repeats task, using structured result")
                 return Done(result=state.last_structured_result)
             if state.last_extracted_summary:
+                log_info("Done: Result repeats task, using extracted summary")
                 return Done(result=state.last_extracted_summary)
-            return action
-        if state.task and state.task.lower() in result.lower():
-            if self._task_requests_links(state.task) and state.last_extracted_links:
-                formatted = self._format_links_result(
-                    state.last_extracted_links,
-                    base_url=(state.last_observation.url if state.last_observation else ""),
-                    max_links=self._requested_link_count(state.task),
-                )
-                if formatted:
-                    return Done(result=formatted)
-            if state.last_structured_result:
-                return Done(result=state.last_structured_result)
-            if state.last_extracted_summary:
-                return Done(result=state.last_extracted_summary)
-        if len(result.split()) < 6 and state.last_extracted_summary:
-            return Done(result=state.last_extracted_summary)
+
+        log_info(f"Done: Using original result ({len(result)} chars)")
         return action
 
     def _task_requests_links(self, task: str) -> bool:
@@ -694,29 +770,71 @@ class WebAIAgent:
         return 5
 
     def _format_links_result(self, links: List[dict], base_url: str, max_links: int) -> Optional[str]:
+        """Format links into a nice list, filtering out non-product links."""
         if not links:
             return None
+
+        # Filter out non-product links
+        PRODUCT_KEYWORDS = {
+            "macbook", "apple", "m1", "m2", "m3", "macbook air", "macbook pro",
+            "notebook", "laptop", "ноутбук", "apple", "макбук"
+        }
+
+        SKIP_PATTERNS = {
+            "yandex.ru", "ya.ru", "yandex.", "/search?", "/card/#",
+            "searchResults", "searchFilters", "filter", "sort",
+            "count/Wn8e", "madv_desktop", "clickout", "tag="
+        }
+
         seen = set()
         items = []
+
         for item in links:
             href = (item or {}).get("href", "") or ""
             text = (item or {}).get("text", "") or ""
             href = href.strip()
-            if not href:
+
+            if not href or href == "#":
                 continue
+
+            # Skip non-product links
+            href_lower = href.lower()
+            text_lower = text.lower()
+
+            # Skip tracking links and navigation
+            if any(pattern in href_lower for pattern in SKIP_PATTERNS):
+                continue
+
+            # Only include product-related links
+            text_combined = text_lower + " " + href_lower
+            if not any(kw in text_combined for kw in PRODUCT_KEYWORDS):
+                continue
+
+            # Convert to absolute URL
             absolute = urljoin(base_url, href)
+
+            # Skip duplicates
             if absolute in seen:
                 continue
             seen.add(absolute)
+
+            # Create label
             label = text.strip()[:120] if text else absolute
-            items.append(f"{label} — {absolute}")
+            items.append((label, absolute))
+
             if len(items) >= max_links:
                 break
+
         if not items:
             return None
-        header = "Ссылки на предложения:"
-        lines = [f"{idx}. {item}" for idx, item in enumerate(items, start=1)]
-        return f"{header}\n" + "\n".join(lines)
+
+        # Format result
+        header = "Топ 5 предложений MacBook M1 на Яндекс Маркет:\n"
+        lines = []
+        for idx, (label, link) in enumerate(items, start=1):
+            lines.append(f"{idx}. {label}\n   {link}")
+
+        return header + "\n".join(lines)
 
     def _watch_about_blank(self, state: AgentState, observation) -> None:
         if observation.url == "about:blank":

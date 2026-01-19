@@ -25,10 +25,15 @@ class AgentContextBuilder:
         sections: List[str] = []
         sections.append(f"TASK: {state.task}")
         sections.append(f"CURRENT GOAL: {current_goal}")
+        sections.append(f"STEP: {step}")
         sections.append(f"URL: {observation.url}")
         if observation.title:
             sections.append(f"TITLE: {observation.title}")
-        sections.append(f"ELEMENTS: {len(observation.elements)}")
+
+        # Add element count with more context
+        interactive = sum(1 for e in observation.elements if e.clickable and e.visible)
+        sections.append(f"ELEMENTS: {len(observation.elements)} total ({interactive} interactive/visible)")
+
         if observation.snapshot_meta:
             meta = observation.snapshot_meta
             sections.append(
@@ -37,8 +42,10 @@ class AgentContextBuilder:
                 f"clickable={meta.get('cdp_clickable_nodes')}, "
                 f"text_nodes={meta.get('cdp_text_nodes')}"
             )
+
         if state.last_plan:
-            sections.append("PLAN (next 1-2 steps):\n- " + "\n- ".join(state.last_plan))
+            sections.append("PLAN (next steps):\n- " + "\n- ".join(state.last_plan))
+
         if state.subgoals:
             current = state.subgoals[state.current_subgoal_index] if state.current_subgoal_index < len(state.subgoals) else None
             remaining = state.subgoals[state.current_subgoal_index + 1 :] if state.current_subgoal_index + 1 < len(state.subgoals) else []
@@ -46,13 +53,16 @@ class AgentContextBuilder:
                 sections.append(f"CURRENT SUBGOAL: {current}")
             if remaining:
                 sections.append("REMAINING SUBGOALS:\n- " + "\n- ".join(remaining))
+
         if state.action_history:
             history_lines = [
                 f"- {desc}: {result}" for desc, result in state.action_history
             ]
             sections.append("RECENT ACTIONS:\n" + "\n".join(history_lines))
+
         if state.memory_lines:
             sections.append("WORKING MEMORY:\n" + "\n".join(state.memory_lines[-10:]))
+
         observation_text = self._render_observation(
             observation, diff, step, current_goal
         )
@@ -114,20 +124,31 @@ class AgentContextBuilder:
         return priority
 
     def _element_summary(self, element: ObservationElement) -> str:
+        """Create a concise but informative summary of an element."""
         state_parts = [
             f"{key}={value}" for key, value in element.state.items() if value is not None
         ]
         state_text = f" [{', '.join(state_parts)}]" if state_parts else ""
-        scope = f" scope={element.scope_hint}" if element.scope_hint else ""
+
+        # Prioritize name over role/tag for better identification
         name = element.name or element.role or element.tag
+        # Truncate very long names
+        if len(name) > 80:
+            name = name[:77] + "..."
+
+        scope = f" scope={element.scope_hint}" if element.scope_hint else ""
+
+        # Build flags string (only show meaningful flags)
         flags = []
-        if element.visible:
-            flags.append("visible")
-        if element.enabled:
-            flags.append("enabled")
-        if element.clickable:
+        if not element.visible:
+            flags.append("hidden")
+        if not element.enabled:
+            flags.append("disabled")
+        if element.clickable and element.visible:
             flags.append("clickable")
-        if element.in_viewport:
+        if element.in_viewport and element.visible:
             flags.append("in_view")
+
         flags_text = f" ({','.join(flags)})" if flags else ""
+
         return f"[{element.index}] {element.role} '{name}'{state_text}{flags_text}{scope}"

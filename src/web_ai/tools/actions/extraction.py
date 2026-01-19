@@ -15,8 +15,9 @@ def execute_extract_visible_text(action: ExtractVisibleText, context: ToolContex
         return ToolResult(False, "No page available for extraction")
     try:
         text = page.inner_text("body")
-        if action.limit_chars:
-            text = text[: action.limit_chars]
+        # Default to larger limit if not specified
+        limit = action.limit_chars if action.limit_chars is not None else 10000
+        text = text[:limit]
         links: List[Dict[str, str]] = []
         try:
             links = page.evaluate(
@@ -51,7 +52,7 @@ def execute_extract_visible_text(action: ExtractVisibleText, context: ToolContex
                         const text = getLabel(a);
                         results.push({ text: text.slice(0, 120), href });
                         seen.add(href);
-                        if (results.length >= 60) break;
+                        if (results.length >= 100) break;
                     }
                     return results;
                 }
